@@ -572,6 +572,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         Ok(event) if event["event"] == "protocol.stopped" => {
                             let d = h.state::<Desktop>();
+                            if event["protocol"] == "xiaomi-lyra" {
+                                d.transfers.lock().unwrap().clear_worker("xiaomi-lyra");
+                            }
                             if let Some(id) = event["protocol"].as_str() {
                                 d.plugin_ui.lock().unwrap().clear(id);
                             }

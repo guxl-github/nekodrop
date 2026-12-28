@@ -43,13 +43,14 @@ nekodrop 自己驱动网卡，在同一张卡上开两个“虚拟接口”：�
 
 | 网络类型 | 同时模式 |
 |---|---|
-| 开放网络、WPA/WPA2 个人版 | ✅ |
-| WPA2/WPA3 混合 | ✅（用 WPA2 连接） |
-| 隐藏网络 | ✅ |
-| 需要网页登录的网络（校园网、酒店、机场） | ✅ 在左侧栏底部的 **Wi-Fi** 页面点「打开登录页」 |
-| 纯 WPA3 个人版、增强型开放（OWE） | 🧪 实验性，未充分实测 |
-| 企业网 802.1X（eduroam、PEAP 等） | ❌ 暂不支持，自动改用按需（[#158](https://github.com/zheznanohana/nekodrop/issues/158)） |
-| WEP、只用 TKIP、WPA/WPA2 混合（广播用 TKIP） | ❌ 不支持，会提示原因并改用按需。把路由器加密改成「WPA2-PSK / AES」后，在托盘里重新选一次同时模式即可 |
+| 开放网络、WPA2 个人版（AES）、隐藏网络 | 在 **Wi-Fi** 页面连接 |
+| WPA2/WPA3 混合 | 有无线密码且接入点支持管理帧保护时优先用 SAE。仅有 WPA2 密钥时不能用于 SAE。 |
+| WPA2-PSK-SHA256、WPA3-SAE（含 H2E 组 19）、增强型开放网络（OWE） | 3.8.3 预览版可用 |
+| WPA2/WPA3 企业网（802.1X） | 先在 Windows 连接，配置需指定受信任的根证书和服务器名。通过 Windows EAPHost 使用 EAP-TLS、PEAP-MSCHAPv2 或 TTLS，无需另填密码。用户口令认证须在配置中启用 Windows 登录凭据；192 位套件仅用 EAP-TLS。 |
+| GCMP-128 / GCMP-256 | 支持同时模式的 Intel IWM、IWX 和 MediaTek 后端 |
+| WAPI | 在 Wi-Fi 页面连接 WAPI-PSK。WAPI-CERT 需要管理员为每个接入点预置[机器证书配置](https://github.com/zheznanohana/nekodrop/blob/main/docs/WAPI.zh-CN.md)。 |
+| 静态 WEP（40/104 位）、WPA 或 WPA2 的 TKIP | 仅沿用 Windows 已连接的配置，TKIP 需要 Intel IWX 固件支持。新配置路由器时建议使用 WPA2-AES 或 WPA3。 |
+| 需网页登录的校园网、酒店或机场网络 | 在 **Wi-Fi** 页面点「打开登录页」 |
 
 ### 为什么有的网卡只能连 5 GHz
 
@@ -89,7 +90,7 @@ MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，
 | 你的情况 | 建议 |
 |---|---|
 | 网卡支持同时模式，主要用 Wi-Fi 上网，经常 AirDrop | **上网和 AirDrop 同时用** |
-| 需要开热点、用企业网 / 校园 802.1X、某些软件要求无线网卡 | **传文件时才开 AirDrop** |
+| 需要开热点、802.1X 要求交互登录，或软件要求无线网卡 | **传文件时才开 AirDrop** |
 | 很少用 AirDrop，想要原厂驱动的全速 Wi-Fi | **传文件时才开 AirDrop** |
 | 网卡是 MT7921、MT7927 或 Realtek（含 USB） | 只能按需，选哪个都一样 |
 | 电脑插着网线 | 同时模式也行；网线上网不受影响，也可以在左侧栏 **Wi-Fi** 页面里断开 nekodrop 的 Wi-Fi，AirDrop 会更快 |

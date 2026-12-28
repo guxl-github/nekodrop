@@ -8,6 +8,7 @@ use nekodrop_core::{
 };
 use std::{f32::consts::TAU, time::Instant};
 mod about;
+mod accessibility;
 mod identity;
 mod general;
 mod forms;
@@ -25,6 +26,7 @@ mod touch;
 mod quick;
 mod radar;
 mod receive;
+mod wordmark;
 mod plugin_views;
 mod confirm;
 mod shop;
@@ -62,14 +64,24 @@ fn slab(x: f32, y: f32, w: f32, h: f32, c: u32) -> Div {
         .border_1()
         .border_color(rgb(EDGE))
 }
+thread_local! {
+    static LABEL_INDEX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn label(t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
+    let t: SharedString = t.into();
+    let text = if t.chars().all(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)) {
+        gpui::Text::new_inaccessible(t)
+    } else {
+        let index = LABEL_INDEX.with(|n| { let i=n.get(); n.set(i+1); i });
+        gpui::Text::new(("caption",index).into(), t)
+    };
     let sz = sz * parts::text_scale();
     div()
         .text_size(px(sz))
         .line_height(px(sz + 5.))
         .text_color(rgb(c))
         .whitespace_nowrap()
-        .child(t.into())
+        .child(text)
 }
 fn txt(x: f32, y: f32, w: f32, t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
     at(x, y - 10., w, 20.)
@@ -125,7 +137,7 @@ fn pick_path<T: 'static>(
     folder: bool,
     apply: impl FnOnce(&mut T, &std::path::Path, &mut Context<T>) + 'static,
 ) {
-    // GPUI 0.2.2 implements HWND but panics on Windows display_handle().
+    // GPUI implements HWND but panics on Windows display_handle().
     // rfd requests both, so provide the stateless Windows display directly.
     use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle};
     struct Owner<'a>(&'a Window);
@@ -172,7 +184,10 @@ fn press<T:'static>(
     d:Div,id:usize,cx:&mut Context<T>,
     f:impl Fn(&mut T,&mut Window,&mut Context<T>)+'static,
 )->Stateful<Div>{
-    d.id(("control", id))
+    d.id(("control", id)).accessibility_id(format!("control-{id}"))
+        .role(Role::Button)
+        .focusable().tab_stop(true)
+        .focus_visible(|s| s.border_2().border_color(rgb(TEAL)))
         .cursor_pointer()
         .active(|s|s.opacity(0.82))
         .on_click(cx.listener(move |s, _, w, c| {
@@ -202,6 +217,7 @@ struct Record {
 }
 #[derive(Clone)]
 struct Ui {
+    keyboard: accessibility::Keyboard,
     edit: input::Edit,
     live: Option<live::Live>,
     state: live::Snapshot,
@@ -241,7 +257,7 @@ struct Ui {
     wlan: wireless::Form,
     links_ui:linked::Panel,
     plugin_peer:Option<(String,String,f32,f32)>,
-    recv_popup: Option<Instant>,
+    gaze: wordmark::Gaze,
     contacts: bool,
     accent: String,
     hub: usize,
@@ -261,6 +277,7 @@ impl Ui {
         let store = args.iter().filter(|_| demo)
             .find_map(|v| if v == "--store" { Some("") } else { v.strip_prefix("--store=") });
         let mut ui = Self {
+            keyboard: Default::default(),
             edit: Default::default(),
             live: None,
             state: Default::default(),
@@ -313,7 +330,7 @@ impl Ui {
             wlan: Default::default(),
             links_ui:Default::default(),
             plugin_peer:None,
-            recv_popup: None,
+            gaze: Default::default(),
             contacts: false,
             accent: if demo { "teal".into() } else { String::new() },
             hub: if has("--snapshot") { 2 } else { 0 },
@@ -362,9 +379,12 @@ impl Ui {
             }
             if has("--empty") { ui.state.devices.clear(); ui.state.files.clear(); }
             ui.state.wifi = wireless::example();
+            // Pictures and films of one expression or of the open menu.
+            ui.gaze.force(args.iter().find_map(|arg| arg.strip_prefix("--mood=")).unwrap_or_default());
+            ui.quick_popup = has("--menu").then(Instant::now);
             ui.state.address = ("192.168.0.5".into(), "192.168.0.1".into());
             ui.folder = r"E:\nekodrop".into();
-            ui.name = "DESKTOP-Q2D2CN4".into();
+            ui.name = "LAPTOP-NEKODROP".into();
             for (peer, name, detail, sent, failed, link) in [
                 (
                     "iPhone",
@@ -478,6 +498,7 @@ impl Ui {
         }
         let mut child = self.clone();
         child.page = page;
+        child.keyboard = Default::default();
         child.nav=Default::default();
         child.scene=Default::default();
         if page==Main && !self.frozen{child.nav.hidden=placement::rail_hidden(self.demo);}
@@ -490,8 +511,8 @@ impl Ui {
         child.start = Instant::now();
         child.plugin_peer=None;
         if page!=Send{child.links_ui=Default::default();}
-        child.recv_popup = None;
-        child.quick_popup = None;
+        child.gaze = self.gaze.restarted();
+        child.quick_popup = self.quick_popup.filter(|_| self.demo);
         child.language_open = None;
         child.tab = 0;
         let (w, h) = match page {
@@ -558,16 +579,24 @@ impl Ui {
                     if let Some(i)=settings{
                         if i==navigation::WIFI{child.begin_wireless(cx)}else if i==navigation::HISTORY{child.begin_history(cx)}else{child.begin_editor(i,cx)}
                     }
+                    if page == Main {
+                        cx.observe_window_activation(win, Ui::on_panel_activation).detach();
+                    }
                     child.watch(cx);
                     child
                 })
             },
-        )
-        .unwrap();
+        ).detach();
     }
 }
 impl Render for Ui {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        LABEL_INDEX.with(|n| n.set(0));
+        self.keyboard_root(w, cx)
+    }
+}
+impl Ui {
+    fn body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         #[cfg(test)]
         { self.render_count+=1; }
         if self.page == Settings {
@@ -643,16 +672,10 @@ impl Render for Ui {
         let size = w.viewport_size();
         let width = if self.page==Main{self.nav.client.unwrap_or_else(||f32::from(size.width))}else{f32::from(size.width)};
         let height = f32::from(size.height);
-        let (glyph, title): (&'static str, String) = match self.page {
-            Main => ("\u{e93c}", "nekodrop".into()),
-            History | Settings | Wifi => unreachable!(),
-            Send => ("\u{e93c}", L::t("send.title")),
-        };
         let mac=skin::mac() && matches!(self.page,Main|Settings);
         let layout=if self.page==Main{skin::layout()}else{skin::Layout::default()};
         let header_y=layout.header_y(height);
         let bottom_header=self.page==Main && layout.header==skin::HeaderPosition::Bottom;
-        let title_x=if mac{126.}else if self.page==Main{72.}else{38.};
         let root = div()
             .size_full()
             .relative()
@@ -660,42 +683,18 @@ impl Render for Ui {
             .text_color(rgb(INK))
             .font_family(ui_face())
             .children(parts::window_art(width, height))
-            .child(
-                at(
-                    0.,
-                    header_y,
-                    if self.page == Main { 66. } else { width - if mac {64.}else{42.} },
-                    39.,
-                )
-                .when(self.page == Main, |v| v.left(px(title_x-2.)))
-                .when(mac && self.page==Settings,|v|v.left(px(64.)))
-                .window_control_area(WindowControlArea::Drag),
-            )
-            .when(self.page!=Main,|d|d.child(at(0.,39.,width,1.).bg(rgb(EDGE))))
+            .when(self.page!=Main,|d|d
+                .child(at(0., 0., width - 42., 39.).window_control_area(WindowControlArea::Drag))
+                .child(at(0.,39.,width,1.).bg(rgb(EDGE)))
+                .child(radar::brand(25., 19.5))
+                .child(strong(txt(42., 20., 180., L::t("send.title"), 13., INK))))
             .when(bottom_header,|d|d.child(at(0.,header_y,width,1.).bg(rgb(EDGE))))
-            .child(if matches!(self.page, Main | Send) {
-                if self.page == Main {
-                    div()
-                } else {
-                    radar::brand(25., 19.5)
-                }
-            } else {
-                icon(title_x-16., 20., glyph, 14., INK)
-            })
-            .child(strong(txt(
-                if self.page == Send { 42. } else { title_x },
-                header_y + 20.,
-                180.,
-                title,
-                13.,
-                INK,
-            )))
             .when(!mac,|v|v.child(click(
                 at(width - 40., header_y, 40., 39.).child(icon(18., 20., "\u{e8bb}", 10., SUB)),
                 1,
                 cx,
                 |s, w, cx| s.close_panel(w, cx),
-            )));
+            ).aria_label(L::t("send.close"))));
         let mut root=root;
         if mac {
             for (i,(color,glyph)) in [(0xff5f57,"×"),(0xfebc2e,"−"),(0x28c840,"+")].into_iter().enumerate(){
@@ -715,9 +714,9 @@ impl Render for Ui {
             History | Settings | Wifi => unreachable!(),
         };
         let content = if self.page == Main {
-            let content=self.status_button(content,height,cx);
+            let content=self.title_button(content,width,height,w,cx);
             let content=self.appearance_button(content,width,height,cx);
-            self.quick_menu(self.receive_menu(content, height, w, cx), height, w, cx)
+            self.quick_menu(content, height, w, cx)
         } else {
             content
         };
@@ -737,7 +736,7 @@ impl Render for Ui {
             content.on_key_down(cx.listener(|s, e: &KeyDownEvent, _w, cx| {
                 if s.links_ui.open() {return;}
                 if e.keystroke.modifiers.control && e.keystroke.key == "v" {
-                    s.paste();
+                    s.stage_clipboard();
                     cx.stop_propagation();
                 }
             }))
@@ -850,40 +849,50 @@ fn main() {
     if !ui.demo {
         ui.state = live::startup_appearance();
     }
-    Application::new().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         // Activate the saved palette on the UI thread before creating any
         // windows. The live snapshot will keep it in sync after startup.
         if !ui.demo {
             skin::activate(&ui.state);
         }
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
             }
         })
         .detach();
 
-        if let Err(e) = shell::start(&ui, cx, tx, rx) {
-            ui.state.error = e
-        }
-        if !background || cx.windows().is_empty() {
-            if ui.demo && args.iter().any(|a| a=="--demo-rail") {
-                for (id, name, icon) in [("phone","通知互联","phone"),("notes","Notes","note")] {
-                    let page = serde_json::json!({"schema":"nekopage/1","route":"home","icon":icon,
-                        "sections":[{"rows":[{"title":name}]}]});
-                    let _ = ui.state.apps.mount(&format!("plugin:demo.{id}"), name, &page, false);
-                }
+        let startup = shell::start(&ui, cx, tx, rx);
+        cx.spawn(async move |cx| {
+            let result = match startup {
+                Ok(Some(task)) => task.await,
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                ui.state.error = e;
             }
-            let preview=ui.demo && args.windows(2).find(|a|a[0]=="--app-page").is_some_and(|a|{
-                let path=std::path::Path::new(&a[1]);
-                if !path.metadata().is_ok_and(|m|m.is_file()&&m.len()<=65536){return false}
-                let Some(page)=std::fs::read(path).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok())else{return false};
-                ui.state.apps.mount("plugin:preview","Preview",&page,false).is_ok()
+            cx.update(move |cx| {
+                if !background || ui.live.is_none() || !ui.state.error.is_empty() {
+                    if ui.demo && args.iter().any(|a| a=="--demo-rail") {
+                        for (id, name, icon) in [("phone","通知互联","phone"),("notes","Notes","note")] {
+                            let page = serde_json::json!({"schema":"nekopage/1","route":"home","icon":icon,
+                                "sections":[{"rows":[{"title":name}]}]});
+                            let _ = ui.state.apps.mount(&format!("plugin:demo.{id}"), name, &page, false);
+                        }
+                    }
+                    let preview=ui.demo && args.windows(2).find(|a|a[0]=="--app-page").is_some_and(|a|{
+                        let path=std::path::Path::new(&a[1]);
+                        if !path.metadata().is_ok_and(|m|m.is_file()&&m.len()<=65536){return false}
+                        let Some(page)=std::fs::read(path).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok())else{return false};
+                        ui.state.apps.mount("plugin:preview","Preview",&page,false).is_ok()
+                    });
+                    if preview{ui.open_tab(Settings,Some(apps::FIRST),cx)}
+                    else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open_tab(ui.page, Some(ui.tab), cx);}
+                    cx.activate(true);
+                }
             });
-            if preview{ui.open_tab(Settings,Some(apps::FIRST),cx)}
-            else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open_tab(ui.page, Some(ui.tab), cx);}
-            cx.activate(true);
-        }
+        }).detach();
     });
     stop.store(true, std::sync::atomic::Ordering::Release);
     if let Some((l, thread)) = engine {

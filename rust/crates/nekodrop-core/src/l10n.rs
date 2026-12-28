@@ -352,7 +352,15 @@ mod tests {
     fn l10n_self_test_and_formatting() {
         let (langs, count) = L::self_test().expect("all 10 locales valid");
         assert_eq!(langs, 10);
-        assert_eq!(count, 1112);
+        assert_eq!(count, 1114);
+        for lang in ["zh", "en", "zh-Hant", "ja", "ko", "es", "fr", "ru", "uk", "th"] {
+            assert!(L::t_for(lang, "wifi.unsupported.wapi").contains("WAPI-PSK"));
+            assert!(L::t_for(lang, "wifi.unsupported.wapi").contains("WAPI-CERT"));
+            assert!(L::t_for(lang, "wifi.unsupported.enterprise").contains("802.1X"));
+            assert!(L::t_for(lang, "mode.concurrent.more").contains("Windows"));
+        }
+        assert_eq!(L::t_for("en", "link.groupName"), "Device group name");
+        assert_eq!(L::t_for("zh", "link.groupName"), "设备组名称");
         assert_eq!(L::t_for("en", "set.media.split"), "Mixed");
         assert_eq!(L::t_for("zh", "set.media.split"), "混合");
         assert_eq!(L::t_for("en", "send.unconfirmed"),

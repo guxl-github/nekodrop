@@ -32,3 +32,13 @@ tempfile.workspace=true
 [build-dependencies]
 prost-build="0.14"
 protoc-bin-vendored="3"
+
+[target.'cfg(windows)'.dev-dependencies]
+nekodrop-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Devices_Bluetooth", "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile", "Foundation", "Foundation_Collections",
+    "Storage_Streams", "Win32_System_WinRT",
+] }

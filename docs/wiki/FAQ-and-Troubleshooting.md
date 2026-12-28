@@ -123,10 +123,10 @@ nekodrop 接管网卡时没法开热点，也暂时不会支持热点模式。�
 | 情况 | 办法 |
 |---|---|
 | 校园网、酒店、机场等需要网页登录 | 在 **Wi-Fi…** 窗口当前连接下点「打开登录页」 |
-| 企业网 / 802.1X（eduroam、PEAP） | 同时模式暂不支持，会自动改用按需（[#158](https://github.com/zheznanohana/nekodrop/issues/158)） |
-| 提示「已改用按需：当前 Wi-Fi 是 WPA/WPA2 混合加密（广播用 TKIP）…」或 WEP / TKIP | 把路由器加密改成「WPA2-PSK / AES」，再在托盘菜单里重新选一次同时模式 |
+| 企业网 / 802.1X | 先在 Windows 中连接，检查配置是否指定了受信任的根证书和服务器名。需交互登录时用按需模式。 |
+| WEP / TKIP | 使用 Windows 已连接的配置，TKIP 还需 IWX 固件支持。可调整路由器时建议选 WPA2-AES 或 WPA3。 |
 | MediaTek 网卡，家里 Wi-Fi 只有 2.4 GHz | 这几张卡同时模式只能连 5 GHz；打开路由器 5 GHz 或用按需（[#162](https://github.com/zheznanohana/nekodrop/issues/162)） |
-| 纯 WPA3 网络 | 实验性支持，未充分实测；连不上就用按需 |
+| WPA3 个人版 | 输入无线密码而非 WPA2 密钥，确认接入点启用了管理帧保护。 |
 
 ### 长时间挂机后打不开网页
 

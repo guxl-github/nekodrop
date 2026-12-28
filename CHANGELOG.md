@@ -1,10 +1,180 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.6.5`**（首个稳定基线为 `v0.1.22`）。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.7.4`**（首个稳定基线为 `v0.1.22`）。
 > - **Preview（预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 5 个非稳定版（预览版、测试版），稳定版从 v2.8.0 起保留（已撤回的版本除外），历史 Git Tag 全部保留。
 
 ---
+
+## v3.8.3 (Preview / 预览版)
+
+### 中文
+
+- 同时联网新增 WPA3-SAE H2E（组 19）、GCMP-128/256 和 WAPI。WPA2/WPA3 混合网络在有密码且支持管理帧保护时优先使用 SAE。Wi-Fi 页面支持 WAPI-PSK 和预置了[机器证书](https://github.com/zheznanohana/nekodrop/blob/main/docs/WAPI.zh-CN.md)的 WAPI-CERT。
+- 企业网先在 Windows 中连接，再切换到同时模式。支持 WPA2/WPA3 企业认证的 EAP-TLS、PEAP-MSCHAPv2 和 TTLS，沿用指定服务器名和受信任根证书的非交互式配置。192 位套件使用 EAP-TLS。
+- 支持继承 Windows 当前连接的静态 WEP、WPA 和 TKIP 配置，TKIP 需要 Intel IWX 固件支持。网页登录网络可从 Wi-Fi 页打开登录页。[网络兼容表](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand)。
+- 修复取消固定信道后自动选频未恢复的问题，改进 MT7921 初始化（[#829](https://github.com/zheznanohana/nekodrop/pull/829)、[#826](https://github.com/zheznanohana/nekodrop/pull/826)）。
+- 调整 AirDrop 引擎和插件输出的读取方式，处理启动闪退反馈（[#822](https://github.com/zheznanohana/nekodrop/issues/822)）。自动接收选择「所有人」时，华为分享也会自动接收（[#827](https://github.com/zheznanohana/nekodrop/issues/827)）。
+- MCP 发送前检查所选文件，遇到文件夹时提示先打包成 ZIP（[#830](https://github.com/zheznanohana/nekodrop/pull/830)）。
+
+### English
+
+- Concurrent mode adds SAE H2E (group 19), GCMP-128/256 and WAPI. Mixed WPA2/WPA3 networks prefer SAE with a passphrase and protected management frames. The network picker supports WAPI-PSK and WAPI-CERT with a provisioned machine profile.
+- Connect to enterprise Wi-Fi in Windows first, then switch to Concurrent. EAP-TLS, PEAP-MSCHAPv2 and TTLS use non-interactive Windows profiles with a server name and trusted root. WPA3-Enterprise 192-bit mode uses EAP-TLS.
+- Static WEP, WPA and TKIP settings come from the current Windows connection. TKIP requires compatible Intel IWX firmware. Open captive portal sign-in from the Wi-Fi view. See [network compatibility](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand-en).
+- Restore automatic channel selection after unpinning and improve MT7921 initialization (#829, #826).
+- Change how AirDrop and plugin output is read to address startup crashes (#822). Huawei Share now honors automatic acceptance for Everyone (#827).
+- MCP checks file selections before sending and prompts you to archive folders as ZIP files (#830).
+
+---
+
+## v3.8.2 (Preview / 预览版)
+
+### 中文
+
+- 修复已打开「允许写入」后，MCP 每次查询设备、收发文件或修改设置仍弹出确认框的问题。授权有效期内直接执行，关闭或到期后自动恢复只读。网卡和缓冲区调优仍由「允许性能调优」单独控制。
+- 只读模式可查询设备数量；设备名称、剪贴板内容和历史文件路径需打开「允许写入」才能读取。
+- 补齐俄语使用说明（[#819](https://github.com/zheznanohana/nekodrop/pull/819)），修复 Gitee 镜像同步（[#820](https://github.com/zheznanohana/nekodrop/pull/820)）。
+
+### English
+
+- MCP no longer prompts on every device query, transfer or settings change while **Allow changes** is active. Revoking the grant or letting it expire restores read-only access. Radio and buffer tuning still require **Allow performance tuning**.
+- Read-only mode reports the device count. Device names, clipboard contents and history paths require **Allow changes**.
+- Updated the Russian README ([#819](https://github.com/zheznanohana/nekodrop/pull/819)) and fixed Gitee mirror sync ([#820](https://github.com/zheznanohana/nekodrop/pull/820)).
+
+---
+
+## v3.8.1 (Preview / 预览版)
+
+### 中文
+
+- 从托盘打开首页后，点击窗口外部即可收起。设置页、键盘切换焦点和拖放文件时不会误收起（[#817](https://github.com/zheznanohana/nekodrop/pull/817)）。
+- Intel AC 9560（`8086:A370`）新增跨信道同时联网。路由器不再限于 6、44、149 信道。贡献者已在路由器信道 40、AirDrop 信道 44 下完成双向传输；AC 9260 仍为按需模式（[#815](https://github.com/zheznanohana/nekodrop/pull/815)）。
+- 根据同时联网时的 1.28 GB 双向传输和 Wi-Fi 归还实测，将 AC 9560 A370 的兼容性评级更新为 Platinum（[#809](https://github.com/zheznanohana/nekodrop/pull/809)）。
+
+### English
+
+- Click outside the home panel opened from the tray to dismiss it. Settings, keyboard focus changes and file drags do not trigger dismissal ([#817](https://github.com/zheznanohana/nekodrop/pull/817)).
+- Intel AC 9560 (`8086:A370`) can now stay on Wi-Fi while AirDrop uses another channel. The router is no longer restricted to channels 6, 44 or 149. A contributor verified both directions with Wi-Fi on 40 and AirDrop on 44. AC 9260 remains on demand ([#815](https://github.com/zheznanohana/nekodrop/pull/815)).
+- Updated the AC 9560 A370 rating to Platinum based on a 1.28 GB transfer in both directions with concurrent Wi-Fi and a successful hand-back to Windows ([#809](https://github.com/zheznanohana/nekodrop/pull/809)).
+
+---
+
+## v3.8.0 (Preview / 预览版)
+
+### 中文
+
+- Windows 桌面端升级到 GPUI 0.3.0，通过 AccessKit 接入 Windows UI 自动化。侧栏、附近设备、接收请求、传输进度、历史记录和设置提供读屏信息，可用 Tab、Shift+Tab、方向键和 Enter / 空格操作。
+- 收到文件请求时，焦点先落到「拒绝」，可听到发送者和文件信息。历史操作包含对应设备和文件名。
+- AI 助手新增设备与传输、剪贴板、历史、设置、网卡、插件、账户和更新操作。涉及个人数据或操作设备时，在本机确认本次请求。账户登录继续在桌面端完成。
+- 插件页面支持 `ariaLabel`，可为按钮、开关和输入框指定读屏名称。
+
+### English
+
+- The Windows client now uses GPUI 0.3.0 and AccessKit for UI Automation. Navigate the sidebar, peers, transfers, history and settings using Tab, Shift+Tab, arrows and Enter or Space.
+- Incoming requests focus Decline first and announce sender and content. History controls include the device and item name.
+- New MCP tools cover transfers, clipboard, history, preferences, adapters, plugins, accounts and updates. Personal data and interactive actions use a local confirmation. Sign-in stays in the desktop app.
+- Plugin pages can specify spoken names with `ariaLabel`.
+
+---
+
+## v3.7.4 (Stable / 稳定版)
+
+### 中文
+
+**从 v3.6.5 升级**：包含 v3.6.6 到 v3.7.3 各预览版和本版的更新。
+
+#### 本版新增
+
+- **字标跟着主题变粗细**：默认外观线条细，标题栏的字标更细、更小、颜色更柔和；边框粗的主题（例如像素主题）用粗字标，中间的主题自动过渡。
+- **雷达上的传输速度不再被裁掉一截**：设备下方放不下时只显示进度，列表视图照常显示速度。
+- **归还网卡更稳妥**（#804、#806，感谢 @YoungSx）：原厂驱动已经装好、只是没启动成功时，直接重启设备，不再重复安装驱动。MT7921 / MT7922 在关闭时才报告「掉线」的，也会记下来并停止接管，提示断电后再开机，网卡恢复后自动继续。
+
+#### 界面与主题
+
+- 左上角的图标和文字换成会动的 nekodrop 字标，两个 o 是一双猫眼，会反映准备、就绪、收发、成功、失败和暂停。点一下打开菜单，原来的两个菜单合成一个。
+- 主题除了颜色，还能换形状、边框、阴影、图标、背景、雷达样式、字体和动画，也可以在「常规」页逐项换成自己的图片并导出分享。商店有了分类和第一批主题，AI 助手也能查看和应用主题。
+- 四种联网方式改用直白的名字并配图：「上网和 AirDrop 同时用」「传文件时才开 AirDrop」「只用 AirDrop」「关闭 AirDrop」（#749）。
+- 双击就能安装模块和主题；拖文件、右键菜单用同一个发送窗口；传输历史在主窗口里打开；触屏会弹出触摸键盘。感谢 @loikuan 的详细反馈（#771）。
+
+#### AirDrop 与网卡
+
+- AirDrop 启动完成后才显示就绪。苹果设备切换蓝牙地址时更少从列表里消失，发送重试和同步也有改进；蓝牙广播位不足的电脑也能被 iPhone 看到（#720、#725、#726、#730、#760，感谢 @yanritian）。
+- **Intel**：AC 9560（8086:A370）可以边连 Wi-Fi 边用 AirDrop，实验性（#799，感谢 @tfytdyit）；新增 AC 9260（8086:2526），传文件时才开 AirDrop（#777，感谢 @huangkezhe）；BE200 改进发送大文件时的掉速和网页变慢；BE201 默认启用聚合发送，减少空闲时的鼠标卡顿（#744、#751、#695、#709，感谢 @Zhanyuanium）。
+- **Realtek**：新增 USB 网卡 RTL8851BU，达到黄金级（#775、#779、#798，感谢 @WYCJames000）；修复 RTL8821CE / RTL8821CU 可能搜不到或传不了的问题（#694）。
+- **联发科**：修复部分网卡收包停滞和重复投递；附近有多台 Apple 设备时，一台省电不再影响另一台传输（#721–#723、#783，感谢 @Starship30）。
+- **高通**：WCN7850 新增 80001EAC 板卡，修复每次启用都会漏掉大量内存的问题（#743、#766，感谢 @linyusenzz）。
+- 高通和联发科网卡按所在国家或地区自动选择 AirDrop 起始信道（#758，感谢 @chn-mx）。
+
+#### 联网与归还
+
+- 异常关机后，开机时会检查并尝试归还网卡。静态 IP、DNS 和高级属性按网卡保存并恢复；插着网线时，传完文件也会连回之前的 Wi-Fi（#719、#718、#727、#779）。
+- 同时用模式沿用 Windows 的公用 / 专用网络设置，也可以自己选；Clash 联动进程退出后自动恢复（#757，感谢 @gavinzhangth）。Radmin VPN 不再被当成有线网络（#753，感谢 @Shigz007）。
+
+#### 安卓互传与文件
+
+- **小米互传**：同账号手机没出现时会通过蓝牙找到它；自动优先使用 Wi-Fi；「所有人」模式发送大文件不再中途断开（#800、#746、#761，感谢 @elysia703、@bighamx、@yanritian）。
+- **互传联盟 v1**：电脑发送时会创建真正的 Wi-Fi Direct 热点，手机没连上会自动重发连接信息，修复荣耀手机上的电脑名乱码（#735、#739、#750，感谢 @TongWei-TV）。
+- HEIC 转 JPG 保留拍摄时间、相机信息、地点和广色域颜色；新增「照片转 JPEG、视频保留原格式」（#790、#793、#724，感谢 @Everyone-Woohoo）。拍摄地点会一起写进 JPG，转发前请留意。
+- 安装时如果系统拒绝导入驱动证书，会自动换一种方式重试；固件下载失败时，日志写明地址和原因（#787、#762）。
+
+### English
+
+**Upgrading from v3.6.5** brings together the previews v3.6.6 to v3.7.3 and this release.
+
+#### New in this release
+
+- **The wordmark follows the weight of the theme**: the default look has thin lines, so the word in the title bar is thinner, smaller and softer. Themes with thick borders, such as the pixel ones, use the bold word, and the rest fall in between.
+- **The transfer speed on the radar is no longer cut off**: when there is no room under a device, only the progress is shown. The list view still shows the speed.
+- **A safer hand-back of the card** (#804, #806, thanks @YoungSx): when the original driver is in place but did not start, nekodrop restarts the device instead of installing the driver again. If an MT7921 or MT7922 reports only while stopping that it dropped off the bus, that is remembered too: nekodrop leaves the card alone, asks you to unplug the power, and carries on once the card is back.
+
+#### Interface and themes
+
+- The icon and name in the title bar are now one animated wordmark. Its two o's are cat eyes that show starting, ready, transfers, success, failure and pauses. Click it for a single menu that replaces the former two.
+- Themes can change shapes, outlines, shadows, icons, backgrounds, the radar, font and motion as well as colours. In Settings → General you can swap single items for your own pictures and export the result. The store has categories and its first themes, and AI assistants can list and apply themes.
+- The four networking modes have plain names and a picture each: Wi-Fi and AirDrop together, AirDrop only when sharing, AirDrop only, and AirDrop off (#749).
+- Double-click a module or theme to install it. Dropped files and the right-click menu share one send window, history opens in the main window, and touch screens bring up the touch keyboard. Thanks @loikuan for the detailed report (#771).
+
+#### AirDrop and Wi-Fi cards
+
+- nekodrop shows ready only once AirDrop has started. Apple devices disappear less often when their Bluetooth address changes, retries and synchronization are better, and iPhones also see PCs with little room for Bluetooth adverts (#720, #725, #726, #730, #760, thanks @yanritian).
+- **Intel:** The AC 9560 (8086:A370) can stay on Wi-Fi during AirDrop, experimental (#799, thanks @tfytdyit). New: AC 9260 (8086:2526) with AirDrop only when sharing (#777, thanks @huangkezhe). BE200 slows down less on large sends and keeps web pages quicker. BE201 sends aggregated frames by default and causes less idle mouse lag (#744, #751, #695, #709, thanks @Zhanyuanium).
+- **Realtek:** New USB card RTL8851BU, rated Gold (#775, #779, #798, thanks @WYCJames000). Fixed RTL8821CE / RTL8821CU not being found or failing to transfer (#694).
+- **MediaTek:** Fixed receive stalls and duplicate packets on some cards. With several Apple devices nearby, one saving power no longer affects a transfer with another (#721–#723, #783, thanks @Starship30).
+- **Qualcomm:** WCN7850 adds the 80001EAC board and no longer leaks a large amount of memory at each start (#743, #766, thanks @linyusenzz).
+- Qualcomm and MediaTek cards pick the AirDrop starting channel from your country or region (#758, thanks @chn-mx).
+
+#### Networking and hand-back
+
+- After an unclean shutdown, nekodrop checks at startup and tries to return the card. Static IP, DNS and advanced properties are saved and restored per card, and a PC with a cable plugged in also goes back to its Wi-Fi after a transfer (#719, #718, #727, #779).
+- With Wi-Fi and AirDrop together, the connection keeps the Public or Private setting from Windows, or your own choice. The Clash helper restarts by itself (#757, thanks @gavinzhangth). Radmin VPN no longer counts as a wired connection (#753, thanks @Shigz007).
+
+#### Android sharing and files
+
+- **Xiaomi Share:** Finds a same-account phone over Bluetooth when it is missing, prefers Wi-Fi automatically, and no longer drops large files in Everyone mode (#800, #746, #761, thanks @elysia703, @bighamx, @yanritian).
+- **MTA v1:** Sending from the PC sets up a real Wi-Fi Direct group and offers the details again when the phone has not joined. Fixed the garbled PC name on Honor phones (#735, #739, #750, thanks @TongWei-TV).
+- HEIC to JPG keeps the capture time, camera details, location and wide colours, and a new mode converts photos to JPEG while videos keep their format (#790, #793, #724, thanks @Everyone-Woohoo). The location is part of the JPG, so check before you pass one on.
+- Setup retries another way when Windows refuses the driver certificate, and the log names the address and reason when a firmware download fails (#787, #762).
+
+## v3.7.3 (Preview / 预览版)
+
+### 中文
+
+- **标题栏新字标**：左上角的图标和文字换成会动的 nekodrop 字标，两个 o 是一双猫眼，颜色跟随主题。眼睛会反映当前状态：准备中一睁一闭，就绪时双眼睁开，收发文件、成功、失败、待命、暂停和出错也各有表情。系统关闭动画时保持静止。
+- **两个菜单合成一个**：点字标打开，谁可以发给我、自动接收、跨生态中继、联网方式和关联设备都在里面；窗口较矮时可以滚动。
+- **就绪状态更准确**：AirDrop 还在启动时不再提前显示「已就绪」；网卡不支持 AirDrop 时，等其他互传协议真正可用后才算就绪。
+- **小米同账号互传更容易发现手机**（#800、#616，感谢 @elysia703）：手机没有出现在雷达里时，nekodrop 会通过蓝牙找到登录同一小米账号的手机，核对身份后再走局域网传输。切换或重新登录小米账号后会立即生效。
+- **Intel AC 9560（8086:A370）可以边连 Wi-Fi 边用 AirDrop**（#799，感谢 @tfytdyit，实验性）：路由器在 44、149 或 6 信道时有效，也能在 nekodrop 里扫描 Wi-Fi；路由器在其他信道时自动改为传文件时才开 AirDrop，不影响上网。
+- **RTL8851BU 升为黄金级**（#798，感谢 @WYCJames000）：v3.7.2 上三次空闲归还都自动连回 Wi-Fi（16～22 秒），双向 1 GB AirDrop 实测通过。原本没连 Wi-Fi 时不会自动重连，这是设计如此。详见 [RTL8851BU.md](docs/RTL8851BU.md)。
+
+### English
+
+- **New wordmark in the title bar**: the icon and the plain name are now one animated nekodrop wordmark. Its two o's are cat eyes in the colour of your theme, and they show the current state: opening in turns while starting, both open when ready, with their own looks for sending, receiving, success, failure, standby, paused and errors. They stay still when animations are off in Windows.
+- **One menu instead of two**: click the wordmark for who can send to you, auto-accept, the relay, the networking mode and linked devices. It scrolls in a short window.
+- **A more accurate ready state**: nekodrop no longer says it is ready while AirDrop is still starting. On a card without AirDrop it is ready once another sharing protocol is really available.
+- **Xiaomi phones on the same account are easier to find** (#800, #616, thanks @elysia703): when a phone does not show up on the radar, nekodrop finds it over Bluetooth, checks that it is on your Xiaomi account and then transfers over the LAN. Switching or signing in to an account again takes effect at once.
+- **Intel AC 9560 (8086:A370) can keep Wi-Fi while AirDrop is on** (#799, thanks @tfytdyit, experimental): this works while the router is on channel 44, 149 or 6, and nekodrop can now scan for Wi-Fi on this card. With the router on another channel, nekodrop turns AirDrop on only when sharing, so your Internet access is not affected.
+- **RTL8851BU is now rated Gold** (#798, thanks @WYCJames000): on v3.7.2 all three idle hand-backs rejoined Wi-Fi in 16 to 22 seconds, and 1 GB AirDrop transfers passed in both directions. If the PC was not on Wi-Fi before, it does not rejoin, by design. See [RTL8851BU.md](docs/RTL8851BU.md).
 
 ## v3.7.2 (Preview / 预览版)
 

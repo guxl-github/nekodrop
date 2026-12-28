@@ -18,6 +18,20 @@ use std::{
 /// multicast routes and break Bonjour/mDNSResponder; AirDrop binds awdl0 explicitly.
 const AWDL_METRIC: u32 = 9999;
 
+fn probe_off_bus(cmd: std::process::Command) -> Result<bool> {
+    let output = storage::run_output(cmd, 8)
+        .map_err(|error| format!("radio recovery probe failed: {error}"))?;
+    let diagnostics = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    // mtkradio prints this to stderr and exits 1 when it confirms the card is off-bus.
+    if diagnostics.contains("the card stopped answering on PCIe") {
+        Ok(true)
+    } else if output.status.success() {
+        Ok(false)
+    } else {
+        Err(format!("radio recovery probe failed: {}: {}", output.status, diagnostics.trim()))
+    }
+}
+
 fn awdl_metric_args(family: &str, name: &str) -> [String; 6] {
     [
         "interface".into(),
@@ -158,9 +172,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn repair_awdl_ipv6(&self) -> crate::awdl_ipv6::Ipv6 {
         crate::awdl_ipv6::repair()
     }
-    fn still_off_bus(&self, c: &CardInfo) -> bool {
+    fn still_off_bus(&self, c: &CardInfo) -> Result<bool> {
         if c.profile.chip != crate::card_catalog::ChipKind::Mt792x {
-            return true;
+            return Err("this radio has no supported recovery probe".into());
         }
         let mut cmd = std::process::Command::new(
             self.root
@@ -168,7 +182,7 @@ impl HardwareBackend for WindowsHardwareBackend {
                 .join(radio_backends::chip_exe_name(c.profile.chip)),
         );
         cmd.arg("--probe");
-        storage::run(cmd, 8).map_or(true, |s| s.contains("the card stopped answering on PCIe"))
+        probe_off_bus(cmd)
     }
     fn initialize(&self) -> Result<()> {
         storage::secure_dir(&self.data).map_err(|e| e.to_string())?;
@@ -399,6 +413,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn has_gateway(&self, id: Uuid) -> bool {
         tap_net::station_tap_has_ipv4_gateway(id)
     }
+    fn captive_portal(&self, id: Uuid) -> bool {
+        crate::network_category::captive_portal(id)
+    }
     fn ping(&self, id: Uuid) -> Gateway {
         let Some((src, dst)) = tap_net::station_tap_find(Some(id)).and_then(|a| a.pair()) else {
             return Gateway::Missing;
@@ -592,6 +609,72 @@ impl HardwareBackend for WindowsHardwareBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_command(script: &str) -> std::process::Command {
+        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let mut cmd = std::process::Command::new(shell);
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        cmd
+    }
+
+    #[test]
+    fn nonzero_probe_preserves_off_bus_stderr() {
+        let cmd = probe_command("[Console]::Error.WriteLine('PROBE FAILED: the card stopped answering on PCIe (every register reads 0xffffffff)'); exit 1");
+        assert_eq!(probe_off_bus(cmd), Ok(true));
+    }
+
+    #[test]
+    fn failed_probe_preserves_the_regproxy_error() {
+        let cmd = probe_command("[Console]::Error.WriteLine('PROBE FAILED: regproxy unavailable'); exit 1");
+        let error = probe_off_bus(cmd).unwrap_err();
+        assert!(error.contains("regproxy unavailable"), "probe diagnostic lost: {error}");
+    }
+
+    #[test]
+    fn successful_probe_is_healthy_with_stderr_output() {
+        let cmd = probe_command("[Console]::Error.WriteLine('PROBE OK! MTK chip ready for bring-up.'); exit 0");
+        assert_eq!(probe_off_bus(cmd), Ok(false));
+    }
+
+    #[test]
+    fn captured_probe_keeps_a_bounded_timeout() {
+        let cmd = probe_command("Start-Sleep -Seconds 5");
+        let error = storage::run_output(cmd, 1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn legacy_command_runner_preserves_stdout_and_exit_errors() {
+        let cmd = probe_command("[Console]::Out.Write('result'); [Console]::Error.Write('diagnostic'); exit 0");
+        assert_eq!(storage::run(cmd, 8).unwrap(), "result");
+        let cmd = probe_command("[Console]::Error.Write('diagnostic'); exit 1");
+        let error = storage::run(cmd, 8).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert!(error.to_string().contains("exit code: 1"));
+    }
+
+    #[test]
+    fn missing_recovery_probe_returns_an_error_without_touching_hardware() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut hw = WindowsHardwareBackend::new(temp.path().to_owned(), vec![]);
+        hw.root = temp.path().to_owned();
+        let profile = builtin_profiles().into_iter()
+            .find(|p| p.chip == crate::card_catalog::ChipKind::Mt792x).unwrap();
+        let card = CardInfo {
+            instance_id: "PCI\\mock".into(),
+            hardware_id: profile.hardware_id(),
+            service: profile.proxy_service.clone(),
+            inf_path: "proxy.inf".into(),
+            provider: profile.proxy_provider.clone(),
+            profile,
+            problem: 0,
+            network_interface_id: None,
+            started: true,
+        };
+        let error = hw.still_off_bus(&card).unwrap_err();
+        assert!(error.contains("radio recovery probe failed"));
+    }
 
     #[test]
     fn awdl_metric_args_format_ipv4_and_ipv6() {

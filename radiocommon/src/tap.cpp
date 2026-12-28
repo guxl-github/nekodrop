@@ -46,23 +46,31 @@ std::string connection_name(const std::string &guid) {
 
 /* DeviceIoControl on the overlapped handle, waited for (Codex review #22:
  * a null OVERLAPPED on an overlapped handle is outside the API contract). */
-bool ioctl_wait(HANDLE h, DWORD code, void *in, DWORD in_len, void *out, DWORD out_len, DWORD *got) {
+bool ioctl_wait(HANDLE h, DWORD code, void *in, DWORD in_len, void *out, DWORD out_len, DWORD *got,
+                DWORD *err_out = nullptr) {
   OVERLAPPED ov{};
   ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-  if (!ov.hEvent) return false;
+  if (!ov.hEvent) {
+    if (err_out) *err_out = GetLastError();
+    return false;
+  }
   DWORD n = 0;
   bool ok = DeviceIoControl(h, code, in, in_len, out, out_len, &n, &ov) != 0;
-  if (!ok && GetLastError() == ERROR_IO_PENDING) {
+  DWORD err = ok ? 0 : GetLastError();
+  if (!ok && err == ERROR_IO_PENDING) {
     if (WaitForSingleObject(ov.hEvent, 2000) == WAIT_OBJECT_0) {
       ok = GetOverlappedResult(h, &ov, &n, FALSE) != 0;
+      if (!ok) err = GetLastError();
     } else {
       CancelIoEx(h, &ov);
       GetOverlappedResult(h, &ov, &n, TRUE);
       ok = false;
+      err = ERROR_TIMEOUT;
     }
   }
   CloseHandle(ov.hEvent);
   if (got) *got = n;
+  if (!ok && err_out) *err_out = err;
   return ok;
 }
 
@@ -169,9 +177,11 @@ bool TapAdapter::open(const std::string &wanted, std::string &error) {
 
 bool TapAdapter::set_connected(bool up) {
   ULONG status = up ? 1 : 0;
-  DWORD got = 0;
-  return _handle && ioctl_wait(_handle, kTapSetMediaStatus, &status, sizeof(status), &status,
-                               sizeof(status), &got);
+  DWORD got = 0, err = 0;
+  const bool ok = _handle && ioctl_wait(_handle, kTapSetMediaStatus, &status, sizeof(status), &status,
+                                        sizeof(status), &got, &err);
+  if (!ok) _last_ctl_err.store(err ? err : 1, std::memory_order_relaxed);
+  return ok;
 }
 
 bool TapAdapter::read(std::vector<uint8_t> &frame, unsigned timeout_ms) {
@@ -294,11 +304,13 @@ bool TapAdapter::write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx) {
   DWORD put = 0;
   bool ok = false;
   bool leaked = false;
+  DWORD err = 0;
   if (WriteFile(_handle, op->buf.data(), static_cast<DWORD>(op->buf.size()), &put, &op->ov)) {
     ok = true;
-  } else if (GetLastError() == ERROR_IO_PENDING) {
+  } else if ((err = GetLastError()) == ERROR_IO_PENDING) {
     if (WaitForSingleObject(op->event, 500) == WAIT_OBJECT_0) {
       ok = GetOverlappedResult(_handle, &op->ov, &put, FALSE) != 0;
+      if (!ok) err = GetLastError();
     } else {
       /* Bounded cancel wait (Codex review #8 / round 2 #14): if the kernel
        * still holds the IRP after 1 s, detach and leak op so we neither UAF
@@ -310,6 +322,7 @@ bool TapAdapter::write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx) {
         ctx.op.release();
         leaked = true;
       }
+      err = ERROR_TIMEOUT;
     }
   }
   if (!leaked) {
@@ -324,6 +337,9 @@ bool TapAdapter::write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx) {
   uint64_t prev_max = _stat_max_us.load(std::memory_order_relaxed);
   while (us > prev_max && !_stat_max_us.compare_exchange_weak(prev_max, us, std::memory_order_relaxed)) {
   }
-  if (!ok) _stat_failed.fetch_add(1, std::memory_order_relaxed);
+  if (!ok) {
+    _stat_failed.fetch_add(1, std::memory_order_relaxed);
+    _last_err.store(err ? err : 1UL, std::memory_order_relaxed);
+  }
   return ok;
 }

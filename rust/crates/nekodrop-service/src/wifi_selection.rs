@@ -80,6 +80,8 @@ impl WifiAp {
 pub struct WifiProfile {
     pub auto_connect: bool,
     pub open: bool,
+    #[serde(default)]
+    pub wapi: bool,
     pub has_passphrase: bool,
     pub has_psk: bool,
     /// Timestamp of the last confirmed automatic or manual join; `0` means never proven.
@@ -88,14 +90,34 @@ pub struct WifiProfile {
     pub last_manual_success: i64,
 }
 
-/// True when `security` represents an unauthenticated or OWE network.
-pub fn is_open(security: &str) -> bool {
-    matches!(security, "open" | "owe")
+/// Methods that the station can join using an ordinary saved profile.
+/// Certificate and enterprise profiles are selected by their own policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Family {
+    Open,
+    Wpa,
+    Wapi,
 }
 
-/// True when the station backend supports joining a BSS with this security mode.
+fn family(security: &str) -> Option<Family> {
+    match security {
+        "open" | "owe" => Some(Family::Open),
+        "wpa2-psk" | "wpa2/3-psk" | "wpa3-sae" => Some(Family::Wpa),
+        "wapi-psk" => Some(Family::Wapi),
+        _ => None,
+    }
+}
+
+pub fn is_open(security: &str) -> bool {
+    family(security) == Some(Family::Open)
+}
+
+pub fn is_wapi_psk(security: &str) -> bool {
+    family(security) == Some(Family::Wapi)
+}
+
 pub fn is_joinable(security: &str) -> bool {
-    is_open(security) || matches!(security, "wpa2-psk" | "wpa2/3-psk" | "wpa3-sae")
+    family(security).is_some()
 }
 
 /// True when the adapter's band capability allows joining `ap`.
@@ -105,11 +127,12 @@ pub fn supports(ap: &WifiAp, station_on_24ghz: bool) -> bool {
 
 /// True when `profile` holds credentials compatible with `ap`'s security mode.
 pub fn can_use(ap: &WifiAp, profile: &WifiProfile) -> bool {
-    match ap.security.as_str() {
-        "open" | "owe" => profile.open && !profile.has_passphrase && !profile.has_psk,
-        "wpa2-psk" | "wpa2/3-psk" => profile.has_passphrase || profile.has_psk,
-        "wpa3-sae" => profile.has_passphrase,
-        _ => false,
+    let keyed = !profile.open && (profile.has_passphrase || profile.has_psk);
+    match family(&ap.security) {
+        Some(Family::Open) => profile.open && !profile.wapi && !profile.has_passphrase && !profile.has_psk,
+        Some(Family::Wapi) => profile.wapi && keyed,
+        Some(Family::Wpa) => !profile.wapi && keyed && (ap.security != "wpa3-sae" || profile.has_passphrase),
+        None => false,
     }
 }
 
@@ -163,6 +186,13 @@ pub fn for_name<'a>(
     let raw_psk = password
         .is_some_and(|pw| pw.len() == 64 && pw.bytes().all(|b| b.is_ascii_hexdigit()));
 
+    // An unpinned join cannot choose between WPA and WAPI by signal strength.
+    if has_new_password {
+        let has = |kind| joinable.iter().any(|ap| family(&ap.security) == Some(kind));
+        if has(Family::Wpa) && has(Family::Wapi) {
+            return None;
+        }
+    }
     let compatible: Vec<&'a WifiAp> = if has_new_password {
         joinable
             .iter()
@@ -296,6 +326,7 @@ mod tests {
     fn saved_wpa() -> WifiProfile {
         WifiProfile {
             auto_connect: true,
+            wapi: false,
             open: false,
             has_passphrase: true,
             has_psk: false,
@@ -451,6 +482,26 @@ mod tests {
     }
 
     #[test]
+    fn wapi_credentials_do_not_follow_an_ssid_across_protocols() {
+        let both = [
+            WifiAp::new("home", "aa", 36, -40, "wpa2-psk"),
+            WifiAp::new("home", "bb", 6, -60, "wapi-psk"),
+        ];
+        let profile = WifiProfile { wapi: true, ..saved_wpa() };
+        assert!(can_use(&both[1], &profile));
+        assert!(!can_use(&both[0], &profile));
+        assert!(!can_use(&both[1], &saved_wpa()));
+        assert!(!can_use(&both[1], &WifiProfile { open: true, ..profile }));
+        assert!(!is_joinable("wapi-unsupported"));
+        for bytes in [8, 63, 64] {
+            let input = "a".repeat(bytes);
+            assert!(for_name(&both, None, Some(&input)).is_none());
+        }
+        assert_eq!(automatic(&both, |_| Some(profile), |_| false), Some(&both[1]));
+        assert!(automatic(&both[..1], |_| Some(profile), |_| false).is_none());
+    }
+
+    #[test]
     fn open_and_owe_credential_family_rules() {
         let open_ap = WifiAp::new("cafe", "11:22:33:44:55:66", 36, -65, "open");
         let owe_ap = WifiAp::new("cafe", "11:22:33:44:55:67", 6, -50, "owe");
@@ -458,6 +509,7 @@ mod tests {
 
         let open_profile = WifiProfile {
             auto_connect: true,
+            wapi: false,
             open: true,
             has_passphrase: false,
             has_psk: false,

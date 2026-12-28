@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc};
 
 /// Async JSON-Lines external worker runner matching `BridgeWorker.cs`.
@@ -33,8 +33,6 @@ impl BridgeWorker {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -47,20 +45,14 @@ impl BridgeWorker {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd.spawn()?;
+        let (mut child, stdout, stderr) = crate::worker_output::spawn(cmd)?;
         let stdin = child
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("child stdin unavailable"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("child stdout unavailable"))?;
 
         let (log_tx, logs) = mpsc::channel(256);
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(read_log(stderr, log_tx));
-        }
+        tokio::spawn(read_log(stderr, log_tx));
 
         let (tx, rx) = mpsc::channel(128);
         tokio::spawn(async move {
@@ -112,7 +104,7 @@ impl BridgeWorker {
 
 /// Always drains the pipe: a full one would block the worker. Lines are dropped
 /// while nobody keeps up.
-async fn read_log(stderr: ChildStderr, log: mpsc::Sender<String>) {
+async fn read_log(stderr: impl tokio::io::AsyncRead + Unpin, log: mpsc::Sender<String>) {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
@@ -329,6 +321,39 @@ pub fn lan_firewall_spec(module_id: &str) -> FirewallRuleSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn bridge_idle_output_and_eof() {
+        use tokio::time::{timeout, Duration};
+        // An idle worker leaves reads pending on both streams. Resume after
+        // the reported crash interval, then check the last lines and EOF.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("idle.cmd"), concat!(
+            "@echo off\r\n",
+            "echo {\"event\":\"ready\"}\r\n",
+            "set /p msg=\r\n",
+            "echo after-idle 1>&2\r\n",
+            "echo {\"event\":\"bye\"}\r\n",
+        )).unwrap();
+        let args = ["/d", "/q", "/c", "idle.cmd"].map(String::from);
+        let mut worker = BridgeWorker::spawn(
+            Path::new(r"C:\Windows\System32\cmd.exe"), &args, Some(dir.path()), &[],
+        ).unwrap();
+        let mut log = worker.take_logs().unwrap();
+        timeout(Duration::from_secs(65), async {
+            let ready = timeout(Duration::from_secs(5), worker.events.recv())
+                .await.expect("no startup JSON").unwrap();
+            assert_eq!(ready["event"], "ready");
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            worker.send_json(&serde_json::json!({"do":"quit"})).await.unwrap();
+            assert_eq!(worker.events.recv().await.unwrap()["event"], "bye");
+            assert_eq!(log.recv().await.unwrap(), "after-idle");
+            assert!(worker.child.wait().await.unwrap().success());
+            assert!(worker.events.recv().await.is_none());
+            assert!(log.recv().await.is_none());
+        }).await.expect("bridge pipe drain timed out");
+    }
 
     #[test]
     fn safe_package_path_blocks_traversal() {

@@ -23,7 +23,9 @@ fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) 
     // only when the user also selected AutoAcceptMode == "everyone".
     let public_xiaomi = protocol == "xiaomi-lyra" && msg["public"] == true;
     let waits = msg["waits"] != false;
-    if protocol == "localsend" || public_xiaomi {
+    // Huawei offers have no authenticated contact identity. Only the
+    // explicit Everyone policy permits unattended acceptance.
+    if matches!(family(protocol), "localsend" | "huawei") || public_xiaomi {
         mode == "everyone"
     } else {
         (protocol == "airdrop" || trusted)
@@ -649,16 +651,22 @@ impl Transfers {
     }
 
     pub fn air_stopped(&mut self) {
+        self.air_targets.clear();
+        self.clear_worker("airdrop");
+    }
+
+    // The supervisor stops forwarding frames before sending quit, so the UI
+    // cannot rely on the old worker's final peer_gone or lost events.
+    pub fn clear_worker(&mut self, protocol: &str) {
         let ended: Vec<_> = self.incoming.iter()
-            .filter(|(_, r)| r.protocol == "airdrop")
+            .filter(|(_, r)| r.protocol == protocol)
             .map(|(id, _)| id.clone()).collect();
         for id in ended { self.clear_request(&id); }
-        self.air_targets.clear();
         // The supervisor reports failed outgoing jobs before "stopped".
         // Also discard orphaned jobs if we missed the terminal frame.
         self.outgoing.retain(|_, job| !self.peers.iter().any(|p|
-            p.id == job.device && p.protocol == "airdrop"));
-        self.peers.retain(|p| p.protocol != "airdrop");
+            p.id == job.device && p.protocol == protocol));
+        self.peers.retain(|p| p.protocol != protocol);
         self.prune_results();
     }
 
@@ -1333,6 +1341,18 @@ impl Transfers {
         }
         Ok(())
     }
+    /// Keep an explicit accessibility confirmation bound to exactly one transfer.
+    pub(super) fn outgoing_id(&self, device:&str)->Option<&str> {
+        self.outgoing.iter().find(|(_,s)|s.device==device).map(|(id,_)|id.as_str())
+    }
+    pub(super) fn cancel_confirmed(&mut self,d:&Desktop,device:&str,id:&str)->Result<(),String> {
+        let send=self.outgoing.get_mut(id).filter(|s|s.device==device).ok_or("transfer expired")?;
+        let p=self.peers.iter().find(|p|p.id==device).ok_or("unknown device")?;
+        if let Some(origin)=&mut send.relay_from { origin.cleanup=None; }
+        d.core.protocol("transfer.cancel",&json!({"protocol":worker(&p.protocol),"id":id}))?;
+        send.armed=None;
+        Ok(())
+    }
     pub fn command(&mut self, d: &Desktop, cmd: &str, a: &Value) -> Reply {
         let core = &d.core;
         let device = field(a, "deviceId");
@@ -1361,19 +1381,8 @@ impl Transfers {
                 if let Some((id, send)) = self.outgoing.iter_mut().find(|(_, s)| s.device == device)
                 {
                     if send.armed.is_some_and(|at| at.elapsed().as_secs() < 3) {
-                        let p = self
-                            .peers
-                            .iter()
-                            .find(|p| p.id == device)
-                            .ok_or("unknown device")?;
-                        if let Some(origin) = &mut send.relay_from {
-                            origin.cleanup = None;
-                        }
-                        core.protocol(
-                            "transfer.cancel",
-                            &json!({"protocol":worker(&p.protocol),"id":id}),
-                        )?;
-                        send.armed = None;
+                        let id = id.clone();
+                        self.cancel_confirmed(d, device, &id)?;
                     } else {
                         send.armed = Some(Instant::now());
                     }
@@ -1483,6 +1492,20 @@ mod transfer_parity {
     use super::*;
 
     #[test]
+    fn huawei_auto_accept_requires_everyone() {
+        let offer = json!({"waits": true, "contact": false});
+        for protocol in ["huaweishare", "huawei"] {
+            assert!(auto_accept_offer(protocol, &offer, "everyone", false));
+            for mode in ["off", "contacts", ""] {
+                assert!(!auto_accept_offer(protocol, &offer, mode, false));
+                let flags = json!({"waits": true, "contact": true, "trusted": true});
+                assert!(!auto_accept_offer(protocol, &flags, mode, true));
+            }
+        }
+        assert!(!auto_accept_offer("unknown", &offer, "everyone", false));
+    }
+
+    #[test]
     fn public_xiaomi_only_auto_accepts_in_everyone_mode() {
         let public = json!({"public": true, "trusted": false, "waits": true});
         assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone", false));
@@ -1546,6 +1569,23 @@ mod transfer_parity {
 
     fn air(core: &CoreRuntime, tr: &mut Transfers, data: Value) {
         tr.event(core, &json!({"protocol":"airdrop","data":data})).unwrap();
+    }
+
+    #[test]
+    fn stopped_lyra_drops_old_radar_and_offer_but_keeps_other_protocols() {
+        with_airdrop(|core, tr| {
+            let id = "mlx:192.168.1.3:1234";
+            let lyra = |data: Value| json!({"protocol":"xiaomi-lyra","data":data});
+            tr.event(core, &lyra(json!({"event":"peer","id":id,"name":"phone"}))).unwrap();
+            tr.event(core, &lyra(json!({"event":"asked","id":"xlyra:1","sender":"phone",
+                "waits":true,"peer":id}))).unwrap();
+            air(core, tr, json!({"event":"peer","id":"fe80::1","name":"iPad"}));
+            assert!(tr.incoming.contains_key("xlyra:1") && tr.links.contains_key(id));
+            tr.clear_worker("xiaomi-lyra");
+            assert!(tr.incoming.is_empty() && !tr.links.contains_key(id));
+            assert_eq!(tr.peers.len(), 1);
+            assert_eq!(tr.peers[0].protocol, "airdrop");
+        });
     }
 
     #[test]

@@ -55,10 +55,9 @@ fn change(mode: usize) -> serde_json::Value {
     }
 }
 impl Ui {
-    pub(super) fn receive_menu(&self, root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let layout = skin::layout();
-        let header_y = layout.header_y(height);
-        let bottom_header = layout.header == skin::HeaderPosition::Bottom;
+    /// Who may send to this PC: the first section of the quick menu.
+    /// Returns the menu and the height after the section.
+    pub(super) fn receive_section(&self, mut menu: Div, cx: &mut Context<Self>) -> (Div, f32) {
         let enabled = self.options.get(10) == Some(&true);
         let signed = self.state.apple_present;
         let mode = if self.options.first() == Some(&false) {
@@ -68,34 +67,6 @@ impl Ui {
         } else {
             2
         };
-        let mut root = root.child(click(
-            at(if skin::mac(){96.}else{42.}, header_y + 5.5, 28., 28.).child(if mode == 0 {
-                radar::mark(14., 14., 0x888888)
-            } else {
-                radar::brand(14., 14.)
-            }),
-            71001,
-            cx,
-            |s, _, _| {
-                s.quick_popup = None;
-                if s.recv_popup.take().is_none() {
-                    s.recv_popup = Some(Instant::now())
-                }
-            },
-        ));
-        let open = self.recv_popup.is_some();
-        let p = motion::glide_to(
-            w,
-            cx,
-            "recv-popup",
-            if open { 1. } else { 0. },
-            self.still,
-            if open { 0.21 } else { 0.15 },
-        );
-        if !open && p <= 0.005 {
-            return root;
-        }
-        let (surface, content) = motion::popup_alphas(p);
         let hint = if !enabled {
             L::t("recv.enableHint")
         } else if !signed {
@@ -104,7 +75,7 @@ impl Ui {
             String::new()
         };
         let mut y = 34.;
-        let mut menu = div().child(strong(txt(12., 20., 224., L::t("recv.title"), 12., INK)));
+        menu = menu.child(strong(txt(12., 20., 224., L::t("recv.title"), 12., INK)));
         let titles = [
             L::t("recv.off"),
             L::t("aid.contacts"),
@@ -129,7 +100,6 @@ impl Ui {
                 row = row.child(radar::disc(14., 16., 3., TEAL))
             }
             menu = menu.child(press(row, 71010 + i, cx, move |s, w, cx| {
-                s.recv_popup = None;
                 if i == 1 && !s.state.apple_present {
                     s.navigate(Some(2),w,cx);
                     return;
@@ -163,37 +133,7 @@ impl Ui {
             );
             y += h + 6.;
         }
-        if open {
-            root = root.child(div().absolute().size_full().occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.recv_popup = None;
-                    cx.notify()
-                }),
-            ));
-        }
-        let full_h = y + 12.;
-        let cur_h = full_h * (0.92 + 0.08 * p);
-        let mut bg = rgb(BG);
-        bg.a *= surface;
-        let mut edge = rgb(EDGE);
-        edge.a *= surface;
-        let popup_y = if bottom_header {
-            (height - 44. - cur_h + 8. * (1. - p)).max(6.)
-        } else {
-            44. - 8. * (1. - p)
-        };
-        root.child(
-            at(12., popup_y, 264., cur_h)
-                .bg(bg)
-                .border_1()
-                .border_color(edge)
-                .shape(Part::Popup, 12.)
-                .overflow_hidden()
-                .shadow(motion::popup_shadow(p))
-                .when(open, |d| d.occlude())
-                .child(menu.opacity(content)),
-        )
+        (menu, y + 8.)
     }
 }
 #[cfg(test)]

@@ -275,6 +275,28 @@ pub fn select_lan_address_with_prefix(
 /// Host LAN address enumeration and selection helpers (`LanAddress.cs`).
 pub struct LanAddress;
 
+/// Resolve the Xiaomi worker's interface policy against current DHCP addresses.
+pub fn select_xiaomi_network(
+    candidates: &[LanCandidate],
+    interface: &str,
+) -> Option<(Ipv4Addr, u8)> {
+    let pinned = interface.trim();
+    if pinned.is_empty() || pinned.eq_ignore_ascii_case("@wifi") {
+        if let Some(wifi) = select_wifi_candidate(candidates) {
+            return Some((wifi.addr, wifi.prefix_len()));
+        }
+        return if pinned.is_empty() {
+            select_lan_address_with_prefix(candidates, None)
+        } else {
+            None
+        };
+    }
+    rank_lan_candidates(candidates)
+        .into_iter()
+        .find(|c| c.interface_name.eq_ignore_ascii_case(pinned))
+        .map(|c| (c.addr, c.prefix_len()))
+}
+
 impl LanAddress {
     /// Enumerates live, non-loopback, non-tunnel, non-PPP Windows adapters that are `Up`.
     #[cfg(windows)]

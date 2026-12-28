@@ -480,24 +480,9 @@ fn protocol_network(protocol: &str, candidates: &[LanCandidate], xiaomi_interfac
     if protocol == "huaweishare" {
         return huawei_network(candidates);
     }
-    let pinned = xiaomi_interface.trim();
-    if matches!(protocol, "xiaomi" | "xiaomi-lyra")
-        && (pinned.is_empty() || pinned.eq_ignore_ascii_case("@wifi"))
-    {
-        if let Some(wifi) = crate::networking::select_wifi_candidate(candidates) {
-            return (wifi.addr.to_string(), wifi.prefix_len());
-        }
-        if !pinned.is_empty() {
-            return Network::default();
-        }
-    }
-    if matches!(protocol, "xiaomi" | "xiaomi-lyra") && !pinned.is_empty() {
-        // Resolve the current IP and prefix every time; DHCP changes must not
-        // change the selected interface or silently fall back to another LAN.
-        return crate::networking::rank_lan_candidates(candidates)
-            .into_iter()
-            .find(|c| c.interface_name.eq_ignore_ascii_case(pinned))
-            .map(|c| (c.addr.to_string(), c.prefix_len()))
+    if matches!(protocol, "xiaomi" | "xiaomi-lyra") {
+        return crate::networking::select_xiaomi_network(candidates, xiaomi_interface)
+            .map(|(ip, prefix)| (ip.to_string(), prefix))
             .unwrap_or_default();
     }
     crate::networking::select_lan_address_with_prefix(candidates, None)
@@ -554,6 +539,18 @@ fn expire_calls(session: &Session, plugin: &PluginBridgeEngine) {
     });
 }
 
+// Subscribe before spawning so a login/logout during startup isn't lost.
+fn lyra_identity_change(protocol: &str, mode: &str) -> impl std::future::Future<Output = ()> {
+    let changes = (protocol == "xiaomi-lyra" && mode != "everyone")
+        .then(|| crate::xiaomi_account::ACCOUNT_CHANGED.subscribe());
+    async move {
+        match changes {
+            Some(mut rx) => { let _ = rx.changed().await; }
+            None => std::future::pending().await,
+        }
+    }
+}
+
 async fn supervise(
     launch: Launch,
     session: Arc<Session>,
@@ -573,6 +570,8 @@ async fn supervise(
         if net.0.is_empty() && !launch.runs_without_lan() {
             launch.emit("protocol.waiting", json!({"reason":"no LAN"}));
         } else {
+            let identity = lyra_identity_change(&launch.name, &settings.xiaomi_mode);
+            tokio::pin!(identity);
             match launch.spawn(settings, &net).await {
                 Ok(mut child) => {
                     if config.borrow().is_none() || config.has_changed().is_err() {
@@ -605,6 +604,7 @@ async fn supervise(
                     loop {
                         tokio::select! {
                             _ = config.changed() => break,
+                            _ = &mut identity => break,
                             _ = tick.tick(), if launch.name != "airdrop" => {
                                 let plugin = launch.plugin.as_deref();
                                 if let Some(p) = plugin { expire_calls(&session, p); }
@@ -850,6 +850,23 @@ mod tests {
                 adapter.apply(&settings);
                 assert!(!updates.has_changed().unwrap());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn xiaomi_identity_change_only_restarts_account_lyra() {
+        let account = lyra_identity_change("xiaomi-lyra", "account");
+        let public = lyra_identity_change("xiaomi-lyra", "everyone");
+        let qr = lyra_identity_change("xiaomi", "account");
+        crate::xiaomi_account::ACCOUNT_CHANGED.send_replace(());
+        let replacement = lyra_identity_change("xiaomi-lyra", "account");
+        tokio::select! {
+            biased;
+            _ = public => panic!("public worker restarted"),
+            _ = qr => panic!("QR worker restarted"),
+            _ = replacement => panic!("new worker received a stale signal"),
+            _ = account => (),
+            _ = sleep(Duration::from_secs(1)) => panic!("old worker missed identity change"),
         }
     }
 

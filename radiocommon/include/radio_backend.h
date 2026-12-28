@@ -34,6 +34,7 @@ struct RxFrame {
   uint32_t rate_n_flags;
   uint16_t status; /* IWX_RX_MPDU_RES_STATUS_*: decryption result */
   bool mic_stripped = false; /* hardware removed the CCMP MIC (RADA) */
+  uint64_t tsf = 0; /* TSF on air when the frame arrived (0 when unknown) */
 };
 
 struct TxRate {
@@ -64,6 +65,11 @@ struct StaParams {
    * answered with HE Capabilities and Operation), and what the AP said. */
   bool he = false;
   sta_he::ApHe ap_he;
+  /* TSF of the last beacon heard before associating and that beacon's TIM
+   * DTIM count: the iwm firmware wants the DTIM TBTT (time + TSF), the way
+   * iwlwifi's iwl_mvm_set_fw_dtim_tbtt() computes it. */
+  uint64_t beacon_tsf = 0;
+  uint8_t dtim_count = 0;
 };
 
 struct TxStats {

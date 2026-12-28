@@ -123,10 +123,10 @@ Open tray → **Wi-Fi…** and check you're connected, then:
 | Situation | Fix |
 |---|---|
 | Campus, hotel or airport network with a web sign-in | Click **Open sign-in page** under the current network in **Wi-Fi…** |
-| Enterprise / 802.1X (eduroam, PEAP) | Not supported in Concurrent yet; nekodrop falls back to On demand ([#158](https://github.com/zheznanohana/nekodrop/issues/158)) |
-| "Running on demand: This Wi-Fi is WPA/WPA2 mixed (TKIP for broadcasts)…", or WEP / TKIP | Set the router to "WPA2-PSK (AES)", then choose Concurrent again in the tray menu |
+| Enterprise / 802.1X | Connect in Windows first. Check that the profile specifies a trusted root and server name. For an interactive sign-in, use On demand. |
+| WEP / TKIP | Inherit the existing Windows connection. TKIP requires compatible IWX firmware; if you can change the router, choose WPA2-AES or WPA3. |
 | MediaTek card and your Wi-Fi is 2.4 GHz only | These cards join only 5 GHz in Concurrent; turn on the router's 5 GHz or use On demand ([#162](https://github.com/zheznanohana/nekodrop/issues/162)) |
-| WPA3-only network | Experimental, not well tested; use On demand if it won't connect |
+| WPA3-Personal | Use the Wi-Fi password, not a raw WPA2 key. Check that the access point supports protected management frames. |
 
 ### Web pages stop loading after the PC sits idle for a long time
 

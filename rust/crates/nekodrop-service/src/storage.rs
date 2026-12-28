@@ -129,30 +129,55 @@ pub fn reg(path: &str, key: &str) -> Option<String> {
         }
     }
 }
-pub fn run(mut cmd: std::process::Command, secs: u64) -> io::Result<String> {
+pub fn run(cmd: std::process::Command, secs: u64) -> io::Result<String> {
+    let output = run_output(cmd, secs)?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(io::Error::other(output.status.to_string()))
+    }
+}
+
+/// Preserve both output streams and exit status, including a failed command's diagnostics.
+pub fn run_output(mut cmd: std::process::Command, secs: u64) -> io::Result<std::process::Output> {
     use std::{io::Read, os::windows::process::CommandExt, process::Stdio, time::*};
+    use std::sync::mpsc;
+    fn capture(
+        mut pipe: impl Read + Send + 'static,
+        stderr: bool,
+        sender: mpsc::Sender<(bool, io::Result<Vec<u8>>)>,
+    ) {
+        std::thread::spawn(move || {
+            let mut bytes = vec![];
+            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = sender.send((stderr, result));
+        });
+    }
     let mut child = cmd
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
-    let mut out = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = vec![];
-        out.read_to_end(&mut bytes)
-            .map(|_| String::from_utf8_lossy(&bytes).into_owned())
-    });
+    let (sender, receiver) = mpsc::channel();
+    capture(child.stdout.take().unwrap(), false, sender.clone());
+    capture(child.stderr.take().unwrap(), true, sender);
     let start = Instant::now();
+    let budget = Duration::from_secs(secs);
     loop {
         if let Some(status) = child.try_wait()? {
-            return if status.success() {
-                reader.join().unwrap()
-            } else {
-                Err(io::Error::other(status.to_string()))
-            };
+            let mut output = std::process::Output { status, stdout: vec![], stderr: vec![] };
+            for _ in 0..2 {
+                let remaining = budget.saturating_sub(start.elapsed());
+                let (stderr, bytes) = receiver.recv_timeout(remaining).map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout => io::Error::from(io::ErrorKind::TimedOut),
+                    mpsc::RecvTimeoutError::Disconnected => io::Error::other("process output reader disconnected"),
+                })?;
+                if stderr { output.stderr = bytes?; } else { output.stdout = bytes?; }
+            }
+            return Ok(output);
         }
-        if start.elapsed() >= Duration::from_secs(secs) {
+        if start.elapsed() >= budget {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::ErrorKind::TimedOut.into());

@@ -27,6 +27,8 @@ pub enum RadioState {
     Error,
 }
 
+const OFF_BUS_DETAIL: &str = "The Wi-Fi card stopped responding (it is off the PCIe bus). Shut the PC down, unplug its power for a minute, then start it again.";
+
 impl RadioState {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -91,7 +93,8 @@ pub trait HardwareBackend: Send + Sync {
     fn initialize(&self) -> Result<()>;
     fn background(&self, job: Box<dyn FnOnce() + Send>) -> Option<std::thread::JoinHandle<()>>;
     fn bind_pending(&self, c: &CardInfo) -> bool;
-    fn still_off_bus(&self, c: &CardInfo) -> bool;
+    /// Probe a card currently bound to our proxy; errors do not prove an off-bus fault.
+    fn still_off_bus(&self, c: &CardInfo) -> Result<bool>;
     fn known(&self) -> KnownNetworks;
     fn persist(&self, c: &ServiceConfig);
     fn find(&self, instance: Option<&str>) -> Option<CardInfo>;
@@ -134,6 +137,7 @@ pub trait HardwareBackend: Send + Sync {
     fn release(&self, id: Uuid) -> Result<()>;
     fn has_gateway(&self, id: Uuid) -> bool;
     fn ping(&self, id: Uuid) -> Gateway;
+    fn captive_portal(&self, _id: Uuid) -> bool { false }
     fn dns(&self, id: Uuid, joined: Instant);
     fn radio(&self, launch: RadioLaunch, generation: u64) -> Result<()>;
     fn awdl(
@@ -198,11 +202,14 @@ struct SupervisorRuntime {
     commands: VecDeque<String>,
     known: KnownNetworks,
     net: Option<WlanNetwork>,
+    // Current Windows association only; never placed in KnownNetworks or sent to the UI.
+    enterprise: Option<WlanNetwork>,
     manual: bool,
     user_off: bool,
     station: bool,
     confirmed: bool,
     joined: Option<Instant>,
+    portal_join: Option<(Uuid, Instant)>,
     probe: Option<Instant>,
     gateway: Option<std::net::Ipv4Addr>,
     answered: HashSet<std::net::Ipv4Addr>,
@@ -272,11 +279,13 @@ impl SupervisorRuntime {
             commands: VecDeque::new(),
             known,
             net: None,
+            enterprise: None,
             manual: false,
             user_off: false,
             station: false,
             confirmed: false,
             joined: None,
+            portal_join: None,
             probe: None,
             gateway: None,
             answered: HashSet::new(),
@@ -404,6 +413,15 @@ impl SupervisorInner {
     }
     fn effective_pin(&self)->i32 {
         if let Some((_ ,_, "pinChannel",ch))=self.trial{ch}else{self.config.pin_channel}
+    }
+    fn reset_channel_selection(&mut self) {
+        self.rt.peer = None;
+        self.rt.avoid5 = false;
+        if self.effective_pin() == 0 {
+            // A channel selected for a pin or trial must not override the
+            // restored peer preference or regional automatic start channel.
+            self.channel = 0;
+        }
     }
     fn default_start_channel(&self) -> i32 {
         match self.active_profile.as_ref().map(|p| p.chip) {
@@ -558,7 +576,10 @@ pub struct SupervisorInner {
 
 impl SupervisorInner {
     fn stop_trial(&mut self, now: Instant) {
-        if self.trial.take().is_some() {
+        if let Some((_, _, key, _)) = self.trial.take() {
+            if key == "pinChannel" {
+                self.reset_channel_selection();
+            }
             self.next_trial = Some(now + Duration::from_secs(120));
             self.relaunch();
         }
@@ -605,7 +626,7 @@ impl SupervisorInner {
         let known = self.rt.known.all().iter().map(|k| {
             json!({"ssid": k.ssid, "auto": k.auto_connect, "hidden": k.hidden})
         }).collect::<Vec<_>>();
-        json!({
+        let mut state = json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
             "mode": self.config.mode.as_wire_str(),
@@ -646,7 +667,14 @@ impl SupervisorInner {
             "concurrentSupported": self.active_profile.is_none() || self.caps.supports_concurrent_wifi,
             "networks": self.networks(),
             "known": known,
-        })
+        });
+        if self.rt.station && self.wifi == "connected" && self.rt.portal_join.is_some()
+            && self.rt.portal_join == self.config.station_tap_id.zip(self.rt.joined)
+        {
+            // Matches the existing manual "Open sign-in" action. No auto-open.
+            state["portalUrl"] = json!("http://www.msftconnecttest.com/redirect");
+        }
+        state
     }
 }
 
@@ -787,6 +815,82 @@ impl Supervisor {
         drop(s);
         self.publish()
     }
+    // stop() drains child readers before returning. Inspect the departing generation's
+    // final output here, before tick discards it as stale or a vendor bind can run.
+    fn stop_radio(&self, traits: ChipTraits, generation: u64, epoch: u64) -> (bool, bool) {
+        let clean = self.hw.stop(traits, false);
+        let mut off_bus = false;
+        for output in self.hw.output() {
+            if output.generation != generation {
+                continue;
+            }
+            if output.radio {
+                off_bus |= parse_radio_line(&output.line).iter().any(|event| {
+                    matches!(event, RadioControlEvent::Fault { kind, .. } if kind == "off_bus")
+                });
+            }
+            self.log(&format!(
+                "{}: {}", if output.radio { "radio" } else { "awdld" }, output.line,
+            ));
+        }
+        if off_bus {
+            let mut s = self.lock();
+            // The hardware fault survives cancellation; only this operation's hold is scoped.
+            s.config.card_off_bus = true;
+            if s.rt.epoch == epoch {
+                s.rt.hold = true;
+            }
+            self.save(&s);
+        }
+        (clean && !off_bus, off_bus)
+    }
+
+    // A previous stop (including a superseded one) may have found a physical fault.
+    // Both ownership directions must verify recovery before changing driver bindings.
+    fn check_card_off_bus(&self, c: &CardInfo, epoch: u64) -> Result<()> {
+        {
+            let s = self.lock();
+            if s.rt.epoch != epoch {
+                return Err("Wi-Fi operation was superseded".into());
+            }
+            if !s.config.card_off_bus {
+                return Ok(());
+            }
+        }
+        let current = self.hw.find(Some(&c.instance_id))
+            .filter(|d| d.instance_id.eq_ignore_ascii_case(&c.instance_id));
+        let status = match current {
+            Some(d) if card::vendor_driver_started(Some(&d), &c.instance_id, &d.inf_path)
+                && crate::card_catalog::is_vendor_provider_match(&d.profile, &d.provider) =>
+            {
+                // A healthy native driver proves recovery without opening regproxy.
+                Ok(false)
+            }
+            Some(d) if card::bound_to_our_proxy(&d) => self.hw.still_off_bus(&d),
+            // There is no safe proxy probe for a missing or unhealthy native device.
+            _ => Ok(true),
+        };
+        let mut s = self.lock();
+        if s.rt.epoch != epoch {
+            return Err("Wi-Fi operation was superseded".into());
+        }
+        match status {
+            Ok(false) => {}
+            Ok(true) => {
+                s.rt.hold = true;
+                return Err(OFF_BUS_DETAIL.into());
+            }
+            Err(error) => {
+                s.rt.hold = true;
+                return Err(format!("could not verify Wi-Fi recovery; takeover remains paused: {error}"));
+            }
+        }
+        s.config.card_off_bus = false;
+        s.rt.hold = false;
+        self.save(&s);
+        Ok(())
+    }
+
     fn wait_restore(&self) {
         let task = self
             .reconnect
@@ -873,8 +977,7 @@ impl Supervisor {
                     if let Some([ch,peer])=s.config.channel_baseline.take(){
                         s.config.pin_channel=ch;
                         s.config.peer_channel=peer;
-                        s.rt.peer=None;
-                        s.rt.avoid5=false;
+                        s.reset_channel_selection();
                         save=true;
                     }
                     if let Some(old)=s.config.radio_baseline.take(){
@@ -904,8 +1007,7 @@ impl Supervisor {
                         c.channel_baseline.get_or_insert([c.pin_channel,c.peer_channel]);
                         c.pin_channel=ch;
                         if ch!=0{c.peer_channel=0;}
-                        s.rt.peer=None;
-                        s.rt.avoid5=false;
+                        s.reset_channel_selection();
                         save=true;
                     }
                     if save{s.relaunch();}
@@ -956,6 +1058,9 @@ impl Supervisor {
                         || s.rx_deaf.is_deaf() || !s.concurrent_fallback.is_empty()
                         || unchanged { return replies; }
                     s.trial = Some((id, now + Duration::from_secs(120), key, on));
+                    if key == "pinChannel" {
+                        s.reset_channel_selection();
+                    }
                     s.relaunch();
                 }
             }
@@ -1091,7 +1196,12 @@ impl Supervisor {
             }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {
-                let request = json!({"ssid":ssid,"password":cmd["password"],"auto":cmd["auto"],"hidden":cmd["hidden"]});
+                let request = json!({
+                    "ssid":ssid, "password":cmd["password"], "auto":cmd["auto"],
+                    "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool(),
+                    "wapiCert":cmd["wapiCert"].as_bool(),
+                    "enterprise":cmd["enterprise"].as_bool()
+                });
                 let why = s.connect(&request, None, now);
                 replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],"error":why}))
             }
@@ -1108,6 +1218,9 @@ impl Supervisor {
             }
             "wifi-forget" => {
                 s.rt.known.forget(ssid);
+                if s.rt.enterprise.as_ref().is_some_and(|n| n.ssid == ssid) {
+                    s.rt.enterprise = None;
+                }
                 if s.ssid == ssid
                     || s.rt
                         .pending_join
@@ -1152,20 +1265,10 @@ impl Supervisor {
                     return replies;
                 }
                 s.config.pin_channel = ch;
-                s.rt.peer = None;
-                s.rt.avoid5 = false;
                 if ch != 0 {
                     s.config.peer_channel = 0
-                } else if matches!(
-                    s.active_profile.as_ref().map(|p| p.chip),
-                    Some(
-                        crate::card_catalog::ChipKind::Mt792x
-                            | crate::card_catalog::ChipKind::Mt7902
-                    )
-                ) && s.channel == 6
-                {
-                    s.channel = 0;
                 }
+                s.reset_channel_selection();
                 save = true;
                 s.relaunch()
             }

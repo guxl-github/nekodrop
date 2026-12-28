@@ -31,7 +31,7 @@ Themes can customize the main window's structure through an optional `layout` ob
 | Field | Values | Default | Effect |
 |---|---|---|---|
 | `rail` | `"left"` \| `"right"` \| `"top"` \| `"bottom"` | `"left"` | Places the navigation rail on the left, right, top bar, or bottom bar. |
-| `header` | `"top"` \| `"bottom"` | `"top"` | Places the main window title bar (and its drag region, status pill, and popups) at the top or bottom edge. |
+| `header` | `"top"` \| `"bottom"` | `"top"` | Places the main window title bar (and its drag region, wordmark, and menu) at the top or bottom edge. |
 | `sections` | Array of `"nearby"`, `"files"`, `"recent"` (1–3 unique items) | `["nearby", "files", "recent"]` | Reorders the main panel sections (any omitted section is appended in default order so no feature is hidden). |
 | `gridColumns` | `1` \| `2` \| `3` \| `4` \| `"auto"` | `2` | Sets the number of columns in Grid device view (`"auto"` adapts to panel width; fixed values clamp safely on narrow windows). |
 | `density` | `"compact"` \| `"comfortable"` \| `"spacious"` | `"comfortable"` | Adjusts card/row heights and spacing across the device list, grid, and main sections. |

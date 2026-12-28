@@ -1,6 +1,6 @@
-# RTL8851BU（`0BDA:B851`）— 白银级适配
+# RTL8851BU（`0BDA:B851`）— 黄金级适配
 
-状态：**内置、白银级、仅按需接管（On-Demand，只用 AirDrop）**。
+状态：**内置、黄金级、仅按需接管（On-Demand，只用 AirDrop）**。
 已在 Windows 10 Pro 22H2（19045）+ iPhone（iOS 27.2.1）上实测：
 
 - iPhone → PC 与 PC → iPhone 的 **1 GB 双向 AirDrop 均完整成功**（`confirmed:true` / 已存储）；
@@ -13,17 +13,28 @@ NekoDrop 只把 WLAN 的 `MI_02` 绑定到 WinUSB，`MI_00` 蓝牙保留给 Wind
 
 ## 分级与验证
 
-当前分级：**白银**。双向传输已达到黄金级的要求，归还 Wi-Fi 还需要在正式构建上再确认（[#779](https://github.com/zheznanohana/nekodrop/pull/779)）。以下数据来自一台 PC、一台 iPhone 和一个路由器。
+当前分级：**黄金级（仅按需）**。2026-12-27 在 **v3.7.2 正式版**上复测（[#779](https://github.com/zheznanohana/nekodrop/pull/779) 已合并：删掉 WPA3→WPA2 fallback，只在 Windows 原本连着 Wi-Fi 时重连）。以下来自一台 PC、一台 iPhone、一个路由器。
+
+### 交还 Wi-Fi（2026-12-27，v3.7.2 正式版）
 
 | 项目 | 结果 |
 |---|---|
-| 空闲归还后自动连回 Wi-Fi（2026-12-26，3 次） | 18.4 / 51.3 / 41.4 秒；第 2 次连上后短暂掉线，又自动连回 |
-| WLAN 查询卡住约 5 分钟 | 早先版本出现过，上面 3 次没有出现 |
-| 591 MB 视频，默认设置 | iPhone→PC 平均 7.05 MiB/s，PC→iPhone 平均 3.97 MiB/s |
-| 591 MB 视频，打开 `highThroughput` | iPhone→PC 平均 8.03 MiB/s，PC→iPhone 平均 3.55 MiB/s，有一次传输中断，发现也变慢 |
+| Windows 原本已连 8-201，按需 wake→idle，3 次 | radio off→Windows connected **20.29 / 22.20 / 16.22 s**；3/3 自动连回 |
+| Windows 原本未连 Wi-Fi，3 次 | 交还后保持 disconnected；`wired && windows_ssid 为空` 时 reconnect=false 是设计 |
+| 旧记录「WLAN 查询卡住约 5 分钟」 | **更正**：旧测试脚本在 handback 窗口内调 `netsh wlan show interfaces` 才等约 301s；service handback 实测约 2 秒完成，完成后 netsh 206ms。测试器改成 state-only→`radio=off` 后等 3 秒→限时 netsh 后，未连场景 3/3 不再卡（885/189、470/173、1563/249 ms）。正常使用不受影响。 |
 
-- `highThroughput` 对这张卡得不偿失，建议保持关闭。
-- 上面的归还测试使用了一个「WPA3 连不上时把配置改为 WPA2」的做法，正式版本没有采用，因为它会永久降低已保存网络的安全性。如果归还后连不上，而路由器只支持 WPA2，请在 Windows 里删除这个网络再重新连接一次。
+- 2026-12-26 旧一轮的 18.4 / 51.3 / 41.4 s（第 2 次连上后短暂掉线又自动连回）作为历史保留。
+- 旧一轮曾用「WPA3 连不上时把配置临时改为 WPA2」；正式版没有采用。如果归还后连不上而路由器只支持 WPA2，请在 Windows 里删除这个网络后重连一次。
+
+### 速率
+
+| 项目 | 结果 |
+|---|---|
+| 591 MB 视频，默认设置（2026-12-26） | iPhone→PC 平均 7.05 MiB/s，PC→iPhone 平均 3.97 MiB/s |
+| 591 MB 视频，打开 `highThroughput`（2026-12-26） | iPhone→PC 平均 8.03 MiB/s，PC→iPhone 平均 3.55 MiB/s，有一次传输中断，发现也变慢 |
+
+- `highThroughput` 只有 RX 方向收益，TX 无稳定增益（12-26 还出现过一次中断）；默认保持关闭。2026-12-27 的完整对照见下文「参数调优」。
+
 
 ## 硬件与冷启动
 
@@ -94,6 +105,40 @@ iPhone 接受最多 64 帧的 A-MPDU，驱动也会在 ADDBA 成功后进入 Amp
 同一天的 iPhone → PC 99,154,902 B 传输也成功（16.335 s，5.8 MiB/s）。
 以上分别出现在 `%LOCALAPPDATA%\nekodrop\airdrop-speed.log`（`AirDrop TX ... upload_ms=207868 ... upload_MiB_s=4.6`，
 `AirDrop RX ... receive_ms=127881 ... receive_MiB_s=7.5`）和 `history.json`。
+
+## 2026-12-27 参数调优：当前可测范围内已无优化空间
+
+在同一台 8851BU（ch149，按需，3.7.2 源码的**诊断 capture radio**）上，用 591,507,456 B 视频做 RX 对照，并抓了一轮双向 pcap 看 TX 的 A-MPDU。诊断 build 只用于抓包/参数 A-B；上面的交还 3+3 与 1 GB 基础数据来自正式版。均为单机、单 iPhone、单路由器；吞吐有单次波动，不能把无结构证据的小差异当成因果。
+
+### RX 对照
+
+| 配置 | RX MiB/s | RX retry |
+|---|---:|---:|
+| 默认，ht=false | 6.7 | 49.2% |
+| **highThroughput=true** | **9.1** | **45.0%**（186,546/414,229） |
+| width40，ht=false | 5.5 | 52.5%（235,120/448,012） |
+| width20，ht=false | 2.5 | 50.7%（227,831/449,687） |
+| 蓝牙关闭对照 | 7.1 | 46.0%（228,563/496,590） |
+
+- `highThroughput=true` 是唯一正收益：RX 6.7→9.1 MiB/s（+36%），retry 49.2→45.0%；但 TX 3.7 MiB/s，无稳定增益（12-26 的 HT 轮还出现过一次中断）。默认仍保持关闭。
+- 40/20 MHz 反而更慢；RX retry 仍在 45–52.6% 之间；蓝牙关闭只从 49.2 降到 46.0%，不是主因。
+
+### TX：A-MPDU 深度 / max_time
+
+TX QoS 数据全部 VHT1SS MCS4 / 80 MHz / SGI / BCC；ADDBA 成功（window=64）；但 BlockAck 位图平均只确认 **3.71–3.76 个 MPDU/BA**（连续前缀，max≤12），不是协商失败。
+
+| Kestrel `MAX_TIME` | TX MiB/s | avg bits/BA | ack_ms | stalls |
+|---|---:|---:|---:|---:|
+| 0x3e（默认） | 4.4 | 3.7085 | 947 | 237 |
+| 0x70 | 2.8 | 3.7044 | 1540 | 384 |
+| 0x20 | 4.0 | 3.7647 | 963 | 265 |
+
+- `MAX_TIME` 不是聚合深度的杠杆；0x70/0x20 都没有把 avg bits/BA 实质提高。0x20 轮还叠加了 iPhone 的 DELBA 重协商和 30 s 空窗，不能把变慢全归因于 timer。
+- 同为默认 0x3e、未改参数的另一次 one-shot：TX 3.0 MiB/s，avg 3.7194，RX 6.7 / retry 52.6%；TX 单次 3.0–4.4 MiB/s 波动。不能把 timer 次间的差异当强因果。
+- 已排除（有数据）：PHY rate/带宽/GI、BA 窗口协商、A-MSDU（TX/RX QoS 均为 0）、TID/ACK 策略（TID0 / normal ACK）、主机喂帧（提交中位 60µs）、TCP 重传（0.01–0.15%）。
+- ch44 在本机/iPhone 上互相发现不到（回 149 才 link up→peer），不是可用对照信道。
+
+**结论：当前可测的 host 参数范围已无优化空间。** 唯一正收益是 `highThroughput=true` 的 RX +36%，但它不改善 TX（不稳定），不改变默认。RX retry 45–52.6% 仍未解释；还缺的 **TX 硬件重试/airtime 计数** 在现有工具里拿不到（TX pcap 的 FC Retry 全为 0；USB TxStats 无 retry 字段；USR_TX_RPT 在 8851BU 上 0 条；本机没有第二块 Wi‑Fi、Npcap/Wireshark 或 SDR）。在没有这些计数前，继续盲试 timer/窗口没有依据；下一步需要驱动/固件计数或外部 monitor，而不是现有参数。
 
 ## 补丁与构建
 

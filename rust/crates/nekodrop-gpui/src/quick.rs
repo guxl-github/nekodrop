@@ -70,7 +70,6 @@ impl Ui {
             return root;
         }
         let (surface, content) = motion::popup_alphas(p);
-        let allow = self.options.first() == Some(&true);
         let auto = self.state.auto_accept.as_str();
         let accept = matches!(auto, "contacts" | "everyone");
         let description = match auto {
@@ -78,24 +77,13 @@ impl Ui {
             "contacts" => L::t("set.autoAccept.contacts"),
             _ => L::t("set.autoAccept.off"),
         };
-        let mut menu = div()
-            .child(strong(txt(12., 22., 190., L::t("tray.receive"), 12., INK)))
-            .child(click(
-                pages::toggle(212., 12., allow,self.still),
-                71101,
-                cx,
-                move |s, _, _| {
-                    if s.demo {
-                        s.options[0] = !allow
-                    } else {
-                        s.dispatch(live::Action::Settings(json!({"Discoverable":!allow})))
-                    }
-                },
-            ))
-            .child(strong(txt(12., 50., 190., L::t("set.autoAccept"), 12., INK)))
-            .child(txt(12., 66., 190., description, 11., SUB))
-            .child(click(
-                pages::toggle(212., 48., accept,self.still),
+        let (menu, mut y) = self.receive_section(div().relative(), cx);
+        let mut menu = menu
+            .child(at(12., y, 238., 1.).bg(rgb(EDGE)))
+            .child(strong(txt(12., y + 16., 190., L::t("set.autoAccept"), 12., INK)))
+            .child(txt(12., y + 32., 190., description, 11., SUB))
+            .child(accessibility::toggle(click(
+                pages::toggle(212., y + 14., accept,self.still),
                 71102,
                 cx,
                 move |s, w, cx| {
@@ -115,26 +103,26 @@ impl Ui {
                         )
                     }
                 },
-            ));
-        let mut y = 84.;
+            ), L::t("set.autoAccept"), accept));
+        y += 50.;
         if !self.state.relay_label.is_empty() {
             let on = self.state.relay_on;
             menu = menu
-                .child(strong(txt(12., 92., 190., L::t("tray.mtaRelay"), 12., INK)))
+                .child(strong(txt(12., y + 8., 190., L::t("tray.mtaRelay"), 12., INK)))
                 .child(txt(
                     12.,
-                    108.,
+                    y + 24.,
                     190.,
                     self.state.relay_label.clone(),
                     11.,
                     SUB,
                 ))
-                .child(click(
-                    pages::toggle(212., 90., on,self.still),
+                .child(accessibility::toggle(click(
+                    pages::toggle(212., y + 6., on,self.still),
                     71103,
                     cx,
                     move |s, _, _| s.dispatch(live::Action::Settings(json!({"RelayOn":!on}))),
-                ));
+                ), L::t("tray.mtaRelay"), on));
             y += 42.;
         }
         menu = menu.child(at(12., y, 238., 1.).bg(rgb(EDGE))).child(txt(
@@ -239,7 +227,9 @@ impl Ui {
             ));
         }
         let full_h = y + 54.;
-        let cur_h = full_h * (0.92 + 0.08 * p);
+        // A short window scrolls the menu instead of cutting it off.
+        let shown = full_h.min(height - 52.);
+        let cur_h = shown * (0.92 + 0.08 * p);
         let mut bg = rgb(BG);
         bg.a *= surface;
         let mut edge = rgb(EDGE);
@@ -251,7 +241,7 @@ impl Ui {
         };
         root.child(
             at(
-                if skin::mac() { 188. } else { 134. },
+                wordmark::left(),
                 popup_y,
                 264.,
                 cur_h,
@@ -263,7 +253,10 @@ impl Ui {
             .overflow_hidden()
             .shadow(motion::popup_shadow(p))
             .when(open, |d| d.occlude())
-            .child(menu.opacity(content)),
+            .child(
+                div().id("quick-scroll").size_full().overflow_y_scroll()
+                    .child(menu.flex_none().w(px(262.)).h(px(full_h - 2.)).opacity(content)),
+            ),
         )
     }
 }

@@ -205,6 +205,10 @@ std::string bss_security(const uint8_t *ies, size_t len, uint16_t capability) {
   for (size_t i = 0; i + 2 <= len;) {
     const uint8_t id = ies[i], n = ies[i + 1];
     if (i + 2 + n > len) break;
+    if (id == 68)
+      return sta_wapi::offers_cert(ies + i, 2 + n)
+          ? (sta_wapi::offers_psk(ies + i, 2 + n) ? "wapi-mixed" : "wapi-cert")
+          : (sta_wapi::offers_psk(ies + i, 2 + n) ? "wapi-psk" : "wapi-unsupported");
     if (id == 48 && n >= 8) {
       rsn = true;
       const uint8_t *r = ies + i + 2;
@@ -219,7 +223,7 @@ std::string bss_security(const uint8_t *ies, size_t len, uint16_t capability) {
           if (r[o + 3] == 2 || r[o + 3] == 6) psk = true;
           else if (r[o + 3] == 8) sae = true;
           else if (r[o + 3] == 18) owe = true;
-          else if (r[o + 3] == 1 || r[o + 3] == 5) dot1x = true;
+          else if (r[o + 3] == 1 || r[o + 3] == 5 || r[o + 3] == 12) dot1x = true;
         }
       }
     }

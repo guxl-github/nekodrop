@@ -28,7 +28,7 @@ impl SupervisorInner {
 impl Supervisor {
     pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
         self.wait_restore();
-        let (old, traits) = {
+        let (old, traits, generation) = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
                 return Ok(());
@@ -41,6 +41,7 @@ impl Supervisor {
             }
             s.detail.clear();
             s.rt.ipv6_detail = false;
+            let generation = s.rt.generation;
             s.rt.generation += 1;
             s.rt.station = false;
             s.rt.retained = false;
@@ -57,10 +58,14 @@ impl Supervisor {
             s.rt.unicast = None;
             s.rt.unhandled_at = None;
             s.rt.unhandled_count = 0;
-            (s.rt.card.clone(), s.traits())
+            (s.rt.card.clone(), s.traits(), generation)
         };
         self.publish();
-        if !self.hw.stop(traits, false) && traits.finish_scan_before_stop {
+        let (clean, off_bus) = self.stop_radio(traits, generation, epoch);
+        if off_bus {
+            return Err(OFF_BUS_DETAIL.into());
+        }
+        if !clean && traits.finish_scan_before_stop {
             // hand_back stops again, finds no radio left, and must still know (#474).
             let mut s = self.lock();
             s.rt.unclean = true;
@@ -80,6 +85,11 @@ impl Supervisor {
                 self.hw.find(None).ok_or("no supported Wi-Fi card")?
             }
         };
+        // Without a probe (radio plugins) starting the radio is the only test there
+        // is, and its ready line clears the fault. Blocking it would be for good.
+        if c.profile.chip == crate::card_catalog::ChipKind::Mt792x || !card::bound_to_our_proxy(&c) {
+            self.check_card_off_bus(&c, epoch)?;
+        }
         let concurrent = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
@@ -112,6 +122,9 @@ impl Supervisor {
                 if let Some(net) = &data.current {
                     s.rt.windows_ssid = net.ssid.clone()
                 }
+                s.rt.enterprise = data.current.as_ref()
+                    .filter(|net| concurrent && net.eap_profile.is_some())
+                    .cloned();
                 if concurrent {
                     s.rt.known.import_profiles(data.saved);
                     if let Some(net) = data.current.as_ref().filter(|_| s.rt.user_off || s.rt.manual) {
@@ -128,6 +141,11 @@ impl Supervisor {
                             s.config
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
+                            if s.config.unsupported_networks.get(&net.ssid)
+                                .is_some_and(|v| crate::wlan::retry_profile(&net, &v.reason))
+                            {
+                                s.config.unsupported_networks.remove(&net.ssid);
+                            }
                             if let Some(reason) =
                                 s.config.unsupported_networks.get(&net.ssid).map(|b| b.reason.clone())
                             {
@@ -144,22 +162,36 @@ impl Supervisor {
                                 self.save(&s);
                                 return Ok(());
                             }
-                            s.rt.known.remember(
-                                &net.ssid,
-                                net.passphrase.clone(),
-                                net.psk_hex.clone(),
-                                net.open,
-                                None,
-                                true,
-                                None,
-                            );
+                            if net.security == "wapi-psk" {
+                                s.rt.known.remember_family(
+                                    &net.ssid, net.passphrase.clone(), net.psk_hex.clone(),
+                                    false, None, true, None, true,
+                                );
+                            } else if net.security != "wapi-cert" && net.eap_profile.is_none() && net.wep.is_none()
+                                && matches!(net.windows_wpa, None | Some(crate::wlan::WindowsWpa::RsnCcmp))
+                            {
+                                s.rt.known.remember(
+                                    &net.ssid,
+                                    net.passphrase.clone(),
+                                    net.psk_hex.clone(),
+                                    net.open,
+                                    None,
+                                    true,
+                                    None,
+                                );
+                            }
                             s.learn_category(&net, windows_private);
                             if !s.caps.station_on_24ghz && net.channel <= 14 {
                                 s.note(format!(
                                     "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",
                                     net.channel
                                 ));
-                                s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true}));
+                                s.rt.pending_join = Some(json!({
+                                    "ssid": net.ssid, "inherited": true,
+                                    "wapi": net.security == "wapi-psk",
+                                    "wapiCert": net.security == "wapi-cert",
+                                    "enterprise": net.eap_profile.is_some(),
+                                }));
                                 s.rt.pending_scan = Some(net.ssid)
                             } else {
                                 s.rt.net = Some(net)
@@ -194,6 +226,18 @@ impl Supervisor {
             } else {
                 None
             };
+            if let Some(n) = n.as_ref().filter(|n| {
+                s.traits().station_on_awdl_channel && !matches!(n.channel, 6 | 44 | 149)
+            }) {
+                // Not remembered as unsupported: the router may change channel.
+                s.note(format!(
+                    "Wi-Fi: the access point is on channel {}, which this card cannot share with AirDrop; AirDrop runs on demand",
+                    n.channel
+                ));
+                s.concurrent_fallback = "channel".into();
+                s.stop();
+                return Ok(());
+            }
             s.ssid = n.as_ref().map(|n| n.ssid.clone()).unwrap_or_default();
             (n, s.launch_config(), s.rt.generation)
         };
@@ -247,7 +291,12 @@ impl Supervisor {
 
         let ch = radio_backends::chip_channel_for(
             c.profile.chip,
-            if cfg.pin_channel != 0 {
+            if let Some(n) = net
+                .as_ref()
+                .filter(|_| chip_traits(c.profile.chip).station_on_awdl_channel && sta.is_some())
+            {
+                n.channel
+            } else if cfg.pin_channel != 0 {
                 cfg.pin_channel
             } else {
                 requested

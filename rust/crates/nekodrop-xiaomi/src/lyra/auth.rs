@@ -33,6 +33,37 @@ pub fn open(key: &[u8], packet: &[u8]) -> Result<Vec<u8>> {
     }
     .map_err(|_| "invalid authentication tag")?)
 }
+// An mDNS receiver can already be authenticated when BLE verifies its endpoint.
+// Compare against the actual session certificate, never just the address.
+pub(super) struct ReceiverIdentity {
+    pin: watch::Receiver<Option<Arc<[u8]>>>,
+    authenticated: std::sync::OnceLock<Arc<[u8]>>,
+}
+
+impl ReceiverIdentity {
+    pub(super) fn new(pin: watch::Receiver<Option<Arc<[u8]>>>) -> Self {
+        Self { pin, authenticated: Default::default() }
+    }
+
+    pub(super) fn verify(&self, cert: &[u8]) -> Result<()> {
+        let leaf = self.authenticated.get_or_init(|| Arc::from(cert));
+        ensure(leaf.as_ref() == cert, "receiver identity changed")?;
+        if let Some(expected) = self.pin.borrow().as_deref() {
+            ensure(expected == cert, "peer certificate changed")?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn wait_for_pin(&self) -> Result<()> {
+        let mut pin = self.pin.clone();
+        let expected = pin.wait_for(Option::is_some).await?;
+        ensure(
+            self.authenticated.get().map(AsRef::as_ref) == expected.as_deref(),
+            "peer certificate changed",
+        )
+    }
+}
+
 pub struct Account {
     path: PathBuf,
     pub uid: String,
@@ -41,6 +72,14 @@ pub struct Account {
     key: SigningKey,
     issuer: Vec<u8>,
     pub cert: Vec<u8>,
+    // A BLE-discovered endpoint must not silently switch to another phone
+    // on the same account between discovery and the transfer handshake.
+    pub(super) expected_peer: Option<Arc<[u8]>>,
+    pub(super) receiver: Option<Arc<ReceiverIdentity>>,
+    // Discovery verifies full certificates in memory, without modifying the
+    // credential cache used by established receive sessions.
+    #[cfg(windows)]
+    discovery_leaf: Option<std::sync::OnceLock<Arc<[u8]>>>,
 }
 fn parse(der: &[u8]) -> Result<X509Certificate<'_>> {
     let (rest, c) = parse_x509_certificate(der).map_err(|_| "invalid Lyra certificate")?;
@@ -67,6 +106,10 @@ impl Account {
             key: SigningKey::random(&mut rand::rngs::OsRng),
             issuer: Vec::new(),
             cert: Vec::new(),
+            expected_peer: None,
+            receiver: None,
+            #[cfg(windows)]
+            discovery_leaf: None,
         }
     }
 
@@ -98,6 +141,10 @@ impl Account {
             key,
             issuer: pem(path.join("cert2.pem"))?,
             cert: pem(path.join("cert3.pem"))?,
+            expected_peer: None,
+            receiver: None,
+            #[cfg(windows)]
+            discovery_leaf: None,
             uid,
             kind,
             full,
@@ -277,6 +324,17 @@ impl<'a> Handshake<'a> {
             &[self.peer.as_slice(), &self.point].concat(),
             &Signature::from_der(&sig)?,
         )?;
+        if let Some(expected) = &self.account.expected_peer {
+            ensure(expected.as_ref() == cert.as_slice(), "peer certificate changed")?;
+        }
+        if let Some(receiver) = &self.account.receiver {
+            receiver.verify(&cert)?;
+        }
+        #[cfg(windows)]
+        if let Some(leaf) = &self.account.discovery_leaf {
+            return ensure(leaf.get_or_init(|| Arc::from(cert.as_slice())).as_ref() == cert,
+                "discovery identity changed");
+        }
         if !self.cached {
             let dir = path.parent().unwrap();
             std::fs::create_dir_all(dir)?;
@@ -371,5 +429,17 @@ impl<'a> Handshake<'a> {
             pair(msg!(PairAuthMessage,kind:4,proof:msg!(PairServerFinished,encrypted_proof:proof)))
         };
         Ok((out, self.pending, private))
+    }
+}
+
+#[cfg(windows)]
+impl Account {
+    pub(super) fn begin_discovery(&mut self) {
+        self.discovery_leaf = Some(std::sync::OnceLock::new());
+    }
+
+    pub(super) fn verified_leaf(&self) -> Result<Arc<[u8]>> {
+        self.discovery_leaf.as_ref().and_then(|slot| slot.get()).cloned()
+            .ok_or_else(|| "missing verified leaf".into())
     }
 }

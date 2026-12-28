@@ -6,6 +6,7 @@ pub struct Edit {
     pub text: String,
     pub secret: bool,
     pub limit: Option<usize>,
+    pub spoken: String,
     pub hint: Option<&'static str>,
     pub multiline: Option<(Point<Pixels>, f32)>,
     pub focus: Option<FocusHandle>,
@@ -19,9 +20,10 @@ impl Edit {
             text: value,
             secret: false,
             limit: None,
+            spoken: String::new(),
             hint: None,
             multiline: None,
-            focus: Some(cx.focus_handle()),
+            focus: Some(cx.focus_handle().tab_stop(true)),
             selection: end..end,
             marked: None,
         }
@@ -108,14 +110,14 @@ impl Ui {
         let f = focus.clone();
         panel(x, y, w, h, 7., if self.page == History { BG } else { CARD })
             .border_color(rgb(0xcecece))
-            .id("edit")
+            .id("edit").role(Role::TextInput).aria_label(hint).aria_value(self.edit.text.clone()).tab_stop(true)
             .track_focus(&focus)
             .cursor_text()
             .focus(|s| s.border_color(rgb(TEAL)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _, win, cx| {
-                    win.focus(&f);
+                    win.focus(&f,cx);
                     #[cfg(windows)]
                     touch::text_focused();
                     let end = s.edit.text.encode_utf16().count();
@@ -141,7 +143,7 @@ impl Ui {
                         }
                     }
                     (_, "escape" | "enter") => {
-                        win.blur();
+                        win.blur(cx);
                     }
                     (_, "backspace" | "delete") => {
                         if selected.is_empty() {
@@ -277,10 +279,14 @@ impl EntityInputHandler for Ui {
 
 impl Edit {
     pub fn make(cx: &mut App, value: String, secret: bool) -> Entity<Edit> {
+        Self::named(cx,value,secret,String::new())
+    }
+    pub fn named(cx:&mut App, value:String, secret:bool, spoken:String)->Entity<Edit> {
         cx.new(|cx| {
             let mut edit = Self::default();
             edit.init(cx, value);
             edit.secret = secret;
+            edit.spoken = spoken;
             edit
         })
     }
@@ -333,6 +339,7 @@ impl Edit {
 
 impl Render for Edit {
     fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::LABEL_INDEX.with(|n| n.set(0));
         let focus = self.focus.clone().unwrap();
         let active = focus.is_focused(win);
         let input = cx.entity();
@@ -357,7 +364,10 @@ impl Render for Edit {
         let hit = rows.clone();
         let base = div()
             .font_family(ui_face())
-            .id("entry")
+            .id("entry").tab_stop(true)
+            .role(if self.secret { Role::PasswordInput } else if self.multiline.is_some() { Role::MultilineTextInput } else { Role::TextInput })
+            .aria_label(if self.spoken.is_empty() {self.hint.unwrap_or(if self.secret {"Password"} else {"Text"}).to_owned()} else {self.spoken.clone()})
+            .when(!self.secret, |d| d.aria_value(self.text.clone()))
             .size_full()
             .flex()
             .items_center()
@@ -372,7 +382,7 @@ impl Render for Edit {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                    w.focus(&f);
+                    w.focus(&f,cx);
                     #[cfg(windows)]
                     touch::text_focused();
                     if let (Some((origin,_)), Some(lines)) = (s.multiline, &hit) {

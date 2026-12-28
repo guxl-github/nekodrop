@@ -70,6 +70,8 @@
 
 阶梯画在控件外面，会往外多占 `step × steps` 像素，它本身就是描边。卡片之间约 13 像素，按钮之间约 8 像素，描边和阴影加起来别超过这个间距，否则会连成一片。卡片建议 `step` 2、`steps` 1、`border` 2。
 
+标题栏的 nekodrop 字标会自动跟着 `shape.card` 的粗细走：边框、阶梯和硬阴影加起来 1 像素以内用细字标，4 像素起用粗字标，中间按比例过渡，不用另外设置。
+
 `fill` 会盖住控件原来的底色，包括悬停和选中的颜色，一般只用在 `card`、`input` 这类底色不变的部件上。
 
 ## 雷达 `radar`
@@ -84,7 +86,7 @@
 | `radarBackground` | 雷达卡片的背景 |
 | `hub.idle` / `empty` / `transferring` / `done` | 雷达中心：平时、没有设备、传输中、完成。没写的状态用 `idle` |
 | `avatarFrame` | 套在设备圆外面的框，中间留透明。画布是 62 像素见方，设备圆占中间 50 像素，画成 31×31 正好放大两倍 |
-| `brandMark` | 程序标志 |
+| `brandMark` | 程序标志；换成图片时，主窗口把它放在字标前面 |
 | `devices.desktop` / `laptop` / `tablet` / `phone` | 设备图标 |
 
 一张图可以写成文件名 `"assets/bg.png"`、`images` 里的名字、`data:image/png;base64,…`，或者直接画。需要更多控制时写成对象：`{ "src": "assets/bg.png", "fit": "cover", "opacity": 0.3 }`。

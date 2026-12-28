@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 26 877 222" role="img" aria-label="nekodrop">
+<style>.eye{animation:blink 5.4s infinite}@keyframes blink{0%,93%,100%{transform:none}96%{transform:scaleY(.12)}}@media(prefers-reduced-motion:reduce){.eye{animation:none}}</style>
+<path d="M0 180V138A38 38 0 0 1 76 138V180M116 140H196A40 40 0 1 0 177.2 173.9M237 46V180M237 141H250M294 100L250 141L294 180M525 46V140A40 40 0 1 1 525 139.9M570 180V140A40 40 0 0 1 612 100.05M757 228V140A40 40 0 1 1 757 140.1" fill="none" stroke="#F1F0F7" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+<g class="eye" style="transform-origin:368px 140px"><circle cx="368" cy="140" r="54" fill="#F1F0F7"/><circle cx="368" cy="140" r="44" fill="#FFCB2E"/><ellipse cx="368" cy="140" rx="16" ry="35" fill="#0B0A12"/></g>
+<g class="eye" style="transform-origin:680px 140px"><circle cx="680" cy="140" r="54" fill="#F1F0F7"/><circle cx="680" cy="140" r="44" fill="#FFCB2E"/><ellipse cx="680" cy="140" rx="16" ry="35" fill="#0B0A12"/></g>
+</svg>

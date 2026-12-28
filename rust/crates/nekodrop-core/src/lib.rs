@@ -2,6 +2,7 @@
 //! Headless Rust core library for NekoDrop (zero UI/WPF dependency).
 
 pub mod airdrop_engine;
+mod worker_output;
 pub mod appleid;
 pub mod daemon;
 pub mod default_target;

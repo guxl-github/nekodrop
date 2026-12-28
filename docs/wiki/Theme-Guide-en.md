@@ -81,6 +81,8 @@ Parts: `card`, `plate` (selected navigation item), `button`, `input`, `popup`, `
 
 Stairs are drawn outside the control and take up `step × steps` more pixels, so they already form an outline. Cards are about 13 pixels apart and buttons about 8: keep outline plus shadow below that or neighbours will touch. A good start for cards is `step` 2, `steps` 1, `border` 2.
 
+The nekodrop wordmark in the title bar follows the weight of `shape.card` by itself: thin while border, stairs and hard shadow add up to 1 pixel or less, bold from 4 pixels on, and in proportion between. There is nothing to set.
+
 `fill` covers the control's own background, including its hover and selected colours. Use it on parts whose background never changes, such as `card` and `input`.
 
 ## Radar: `radar`
@@ -95,7 +97,7 @@ Stairs are drawn outside the control and take up `step × steps` more pixels, so
 | `radarBackground` | Inside the radar card |
 | `hub.idle` / `empty` / `transferring` / `done` | Radar centre: normal, no devices, during a transfer, finished. Missing states use `idle` |
 | `avatarFrame` | Around device circles; leave the middle transparent. The canvas is 62 pixels square with the 50 pixel circle in the middle, so a 31×31 drawing is shown at exactly twice its size |
-| `brandMark` | The app mark |
+| `brandMark` | The app mark; the main window shows a picture in front of the wordmark |
 | `devices.desktop` / `laptop` / `tablet` / `phone` | Device icons |
 
 A picture is a file name such as `"assets/bg.png"`, a name in `images`, `data:image/png;base64,…`, or a drawing written in place. For more control use an object: `{ "src": "assets/bg.png", "fit": "cover", "opacity": 0.3 }`.

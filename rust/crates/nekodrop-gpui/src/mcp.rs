@@ -105,7 +105,7 @@ impl Ui {
             if i == 1 && !status.enabled {
                 access.child(toggle.opacity(0.4));
             } else {
-                access.child(click(toggle, 91200 + i, cx, move |s, _, cx| {
+                access.child(accessibility::toggle(click(toggle, 91200 + i, cx, move |s, _, cx| {
                     let a = &mut s.state.mcp;
                     let (enabled, write) = if i == 0 {
                         (!a.enabled, false)
@@ -123,7 +123,7 @@ impl Ui {
                         s.dispatch(live::Action::Mcp(enabled, write));
                     }
                     cx.notify();
-                }));
+                }), L::t(key), on));
             }
         }
         if status.write {
@@ -155,7 +155,7 @@ impl Ui {
             }
             access.child(bar);
             let mid = access.row(cx, L::t("mcp.trial"), L::t("mcp.trial.hint"), 38., false);
-            access.child(click(
+            access.child(accessibility::toggle(click(
                 pages::toggle(482., mid - 10., status.tune, self.still),
                 91204,
                 cx,
@@ -168,7 +168,7 @@ impl Ui {
                     }
                     cx.notify();
                 },
-            ));
+            ), L::t("mcp.trial"), status.tune));
         }
         root = access.place(root, &mut top);
         let mut setup = forms::Group::new().title(L::t("mcp.setup"));
@@ -185,7 +185,7 @@ impl Ui {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     s.prefs.message=L::t("plugin.copied");
                 }
-            }));
+            }).aria_label(format!("{} · {}", L::t("mcp.copy"), L::t(key))));
         }
         root = setup.place(root, &mut top);
         let mut activity = forms::Group::new();

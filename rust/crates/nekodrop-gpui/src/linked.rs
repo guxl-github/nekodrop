@@ -293,7 +293,7 @@ impl Ui {
         self.start_edit(g, cx)
     }
     fn start_edit(&mut self, g: Group, cx: &mut Context<Self>) {
-        let name = input::Edit::make(cx, g.name.clone(), false);
+        let name = input::Edit::named(cx, g.name.clone(), false, L::t("link.groupName"));
         self.links_ui.page = PageMode::Edit {
             draft: g,
             name,

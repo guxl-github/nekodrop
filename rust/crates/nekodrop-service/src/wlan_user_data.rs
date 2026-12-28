@@ -20,6 +20,10 @@ struct Session {
     name: *const u16,
     state: i32,
 }
+#[link(name = "kernel32")]
+extern "system" {
+    fn WTSGetActiveConsoleSessionId() -> u32;
+}
 #[link(name = "wtsapi32")]
 extern "system" {
     fn WTSEnumerateSessionsW(
@@ -37,6 +41,30 @@ extern "system" {
     fn ImpersonateLoggedOnUser(h: HANDLE) -> i32;
     fn RevertToSelf() -> i32;
 }
+// Bind a user EAP profile to the current physical console logon. Neither a
+// token handle nor a user identifier is passed to the radio or persisted.
+pub(crate) fn console_logon() -> Option<u64> {
+    use windows_sys::Win32::Security::{TokenStatistics, TOKEN_STATISTICS};
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        let mut token = null_mut();
+        if matches!(session, 0 | u32::MAX) || WTSQueryUserToken(session, &mut token) == 0 {
+            return None;
+        }
+        let mut stats = std::mem::MaybeUninit::<TOKEN_STATISTICS>::zeroed();
+        let size = std::mem::size_of::<TOKEN_STATISTICS>() as u32;
+        let mut returned = 0;
+        let ok = GetTokenInformation(token, TokenStatistics, stats.as_mut_ptr().cast(), size, &mut returned);
+        CloseHandle(token);
+        if ok == 0 || returned != size || WTSGetActiveConsoleSessionId() != session {
+            return None;
+        }
+        let luid = stats.assume_init().AuthenticationId;
+        let value = ((luid.HighPart as u32 as u64) << 32) | u64::from(luid.LowPart);
+        (value != 0).then_some(value)
+    }
+}
+
 struct Impersonation;
 impl Drop for Impersonation {
     fn drop(&mut self) {

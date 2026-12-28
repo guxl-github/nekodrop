@@ -16,6 +16,7 @@ impl SupervisorInner {
                 .cloned()
                 .collect();
             let profile = self.rt.known.selection_profile(&row.ssid);
+            let enterprise = self.rt.enterprise.as_ref().is_some_and(|n| n.ssid == row.ssid);
             let ap = aps
                 .iter()
                 .find(|a| {
@@ -25,10 +26,13 @@ impl SupervisorInner {
                             n.ssid == a.ssid && n.bssid.eq_ignore_ascii_case(&a.bssid)
                         })
                 })
+                .or_else(|| selection::best_band(aps.iter().filter(|a| enterprise && a.security == "802.1x")))
+                .or_else(|| selection::best_band(aps.iter().filter(|a| a.security == "wapi-cert")))
                 .or_else(|| selection::for_name(&aps, profile.as_ref(), None))
                 .or_else(|| aps.iter().max_by_key(|a| a.dbm))
                 .unwrap();
-            let known = self.rt.known.find(&row.ssid);
+            let known = self.rt.known.find(&row.ssid)
+                .filter(|_| profile.as_ref().is_some_and(|p| selection::can_use(ap, p)));
             selected.push((ap.dbm,json!({"ssid":ap.ssid,"bssid":ap.bssid,"channel":ap.channel,"dbm":ap.dbm,"security":ap.security,"saved":known.is_some_and(|e|e.has_key()),"auto":known.is_some_and(|e|e.auto_connect),"connected":self.ssid==ap.ssid&&self.wifi=="connected"})))
         }
         selected.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -82,19 +86,40 @@ impl SupervisorInner {
         let known = self.rt.known.find(ssid);
         let hidden = cmd["hidden"] == true || known.is_some_and(|k| k.hidden);
         let auto = automatic.is_some();
+        let pinned = cmd["wapi"].as_bool();
+        let cert = cmd["wapiCert"] == true;
+        if cert && (pw.is_some() || pinned == Some(true) || cmd["enterprise"] == true || auto) {
+            return "unsupported-network:wapi";
+        }
+        let inherited = self.rt.enterprise.as_ref().filter(|n| n.ssid == ssid);
+        let enterprise = cmd["enterprise"].as_bool()
+            .unwrap_or(!cert && !auto && inherited.is_some() && pw.is_none() && pinned.is_none());
+        if enterprise && (inherited.is_none() || pw.is_some() || pinned == Some(true)) {
+            return "unsupported-network:enterprise";
+        }
         let aps: Vec<_> = self
             .rt
             .scan
             .iter()
             .filter(|ap| {
                 ap.ssid == ssid
+                    && (cert == (ap.security == "wapi-cert"))
+                    && (!enterprise || ap.security == "802.1x")
+                    && pinned.is_none_or(|wapi| wapi == selection::is_wapi_psk(&ap.security))
                     && (cmd["retry"] != true
                         || !selection::is_cooling_down(self.rt.failed.get(&ap.key()).copied(), now))
             })
             .cloned()
             .collect();
-        let target = automatic.or_else(|| selection::for_name(&aps, profile.as_ref(), pw).cloned());
-        if target.is_none() && !aps.is_empty() {
+        let target = automatic.or_else(|| {
+            if enterprise || cert {
+                selection::best_band(&aps).cloned()
+            } else {
+                selection::for_name(&aps, profile.as_ref(), pw).cloned()
+            }
+        });
+        if target.is_none() && (!aps.is_empty()
+            || ((cert || enterprise || pinned.is_some()) && self.rt.scan.iter().any(|a| a.ssid == ssid))) {
             return "no compatible access point for this network";
         }
         if target.is_none()
@@ -108,7 +133,12 @@ impl SupervisorInner {
             if self.scanning && !hidden {
                 return "still scanning; try again in a moment";
             }
-            self.rt.pending_join = Some(cmd.clone());
+            let mut pending = cmd.clone();
+            pending["enterprise"] = json!(enterprise);
+            if let Some(ap) = target.as_ref() {
+                pending["wapi"] = json!(selection::is_wapi_psk(&ap.security));
+            }
+            self.rt.pending_join = Some(pending);
             if !self.scanning {
                 self.scan(ssid, false, now)
             }
@@ -116,28 +146,57 @@ impl SupervisorInner {
         }
         let ap = target.unwrap();
         let security = ap.security;
+        if cert {
+            if security != "wapi-cert" {
+                return "unsupported-network:wapi";
+            }
+            self.rt.net = Some(WlanNetwork {
+                ssid: ssid.into(),
+                bssid: ap.bssid,
+                channel: ap.channel,
+                security,
+                ..Default::default()
+            });
+            self.start_join(ssid, false, false);
+            return "";
+        }
+        if enterprise {
+            let Some(mut net) = inherited.cloned() else { return "unsupported-network:enterprise" };
+            if security != "802.1x" || net.eap_profile.is_none() {
+                return "unsupported-network:enterprise";
+            }
+            net.channel = ap.channel;
+            net.bssid = ap.bssid;
+            self.rt.net = Some(net);
+            self.start_join(ssid, auto, cmd["inherited"] == true);
+            return "";
+        }
         if !selection::is_joinable(&security) {
             return match security.as_str() {
-                "802.1x" => "enterprise (802.1X) networks are not supported yet",
-                "wep" => "WEP networks are not supported",
+                "802.1x" => "unsupported-network:enterprise",
+                "wep" => "unsupported-network:wep",
+                "wapi-unsupported" => "unsupported-network:wapi",
                 _ => "this network's security is not supported",
             };
         }
         let open = selection::is_open(&security);
+        let wapi = selection::is_wapi_psk(&security);
         let (mut pass, mut psk) = (None, None);
         if !open {
             if let Some(p) = pw {
                 if p.len() == 64 && p.bytes().all(|v| v.is_ascii_hexdigit()) {
                     psk = Some(p.to_owned())
+                } else if wapi && !(8..=63).contains(&p.len()) {
+                    return "WAPI needs 8 to 63 bytes or a 64-digit hexadecimal key";
                 } else if (8..=63).contains(&p.encode_utf16().count()) {
                     pass = Some(p.to_owned())
                 } else {
                     return "the password must be 8 to 63 characters";
                 }
-            } else if let Some(k) = known.filter(|k| k.passphrase.is_some() || k.psk_hex.is_some())
-            {
-                pass = k.passphrase.clone();
-                psk = k.psk_hex.clone()
+            } else if let Some(k) = known.filter(|k| k.is_wapi() == wapi && !k.open && k.has_key()) {
+                let (saved_pass, saved_psk) = k.credentials();
+                pass = saved_pass.map(str::to_owned);
+                psk = saved_psk.map(str::to_owned)
             } else {
                 return "password needed";
             }
@@ -150,13 +209,14 @@ impl SupervisorInner {
             && self.rt.net.as_ref().is_some_and(|n| {
                 n.ssid == ssid
                     && n.bssid.eq_ignore_ascii_case(&ap.bssid)
+                    && selection::is_wapi_psk(&n.security) == wapi
                     && n.passphrase == pass
                     && n.psk_hex == psk
                     && n.open == open
             })
         {
             if !auto {
-                self.rt.known.remember(
+                self.rt.known.remember_family(
                     ssid,
                     pass,
                     psk,
@@ -164,6 +224,7 @@ impl SupervisorInner {
                     cmd["auto"].as_bool(),
                     true,
                     hidden.then_some(true),
+                    wapi,
                 );
                 self.rt.manual = true;
                 self.rt.confirmed = false
@@ -171,7 +232,7 @@ impl SupervisorInner {
             return "";
         }
         if !auto {
-            self.rt.known.remember(
+            self.rt.known.remember_family(
                 ssid,
                 pass.clone(),
                 psk.clone(),
@@ -179,6 +240,7 @@ impl SupervisorInner {
                 cmd["auto"].as_bool(),
                 true,
                 hidden.then_some(true),
+                wapi,
             )
         }
         self.rt.net = Some(WlanNetwork {
@@ -187,11 +249,18 @@ impl SupervisorInner {
             channel: ap.channel,
             security,
             windows_gcmp256: false,
+            eap_profile: None,
+            wep: None,
+            windows_wpa: None,
             passphrase: pass,
             psk_hex: psk,
             open,
         });
-        self.rt.manual = !auto && cmd["inherited"] != true;
+        self.start_join(ssid, auto, cmd["inherited"] == true);
+        ""
+    }
+    fn start_join(&mut self, ssid: &str, auto: bool, inherited: bool) {
+        self.rt.manual = !auto && !inherited;
         self.rt.auto_wifi_failures = 0;
         self.rt.pending_join = None;
         self.rt.user_off = false;
@@ -201,7 +270,7 @@ impl SupervisorInner {
             "Wi-Fi: joining \"{ssid}\" ({}, channel {})",
             if auto {
                 "auto-connect"
-            } else if cmd["inherited"] == true {
+            } else if inherited {
                 "inherited from Windows"
             } else {
                 "chosen in nekodrop"
@@ -209,7 +278,6 @@ impl SupervisorInner {
             self.rt.net.as_ref().map_or(0, |n| n.channel)
         ));
         self.relaunch();
-        ""
     }
     pub(super) fn disconnect(&mut self) {
         self.rt.user_off = true;
@@ -267,7 +335,13 @@ impl SupervisorInner {
         }
         if let Some(best) = selection::automatic(
             &self.rt.scan,
-            |n| self.rt.known.selection_profile(n),
+            |n| {
+                if self.rt.enterprise.as_ref().is_some_and(|e| e.ssid == n) {
+                    None
+                } else {
+                    self.rt.known.selection_profile(n)
+                }
+            },
             |ap| selection::is_cooling_down(self.rt.failed.get(&ap.key()).copied(), now),
         )
         .cloned()
@@ -304,6 +378,7 @@ impl SupervisorInner {
         if state != self.wifi {
             self.rt.confirmed = false;
             self.rt.joined = None;
+            self.rt.portal_join = None;
             if self.wifi == "connected" {
                 self.rt.down = Some(now);
             }
@@ -349,7 +424,7 @@ impl SupervisorInner {
                         .scan_at
                         .is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(20))
                 {
-                    self.rt.pending_join = Some(json!({"ssid":n.ssid,"retry":true}));
+                    self.rt.pending_join = Some(json!({"ssid":n.ssid,"retry":true,"wapiCert":n.security == "wapi-cert","wapi":selection::is_wapi_psk(&n.security),"enterprise":n.eap_profile.is_some()}));
                     self.scan(&self.ssid.clone(), false, now)
                 }
             }
@@ -378,10 +453,12 @@ impl Supervisor {
             (id, j, s.rt.epoch)
         };
         let reply = self.hw.ping(id);
+        let portal = !matches!(reply, Gateway::Missing) && self.hw.captive_portal(id);
         let mut s = self.lock();
-        if s.rt.epoch != g || s.rt.joined != Some(joined) {
+        if s.rt.epoch != g || s.rt.joined != Some(joined) || s.config.station_tap_id != Some(id) {
             return;
         }
+        s.rt.portal_join = portal.then_some((id, joined));
         let alive = matches!(reply, Gateway::Alive(_));
         match reply {
             Gateway::Missing => {
@@ -400,7 +477,9 @@ impl Supervisor {
                     if !s.rt.confirmed {
                         let ssid = s.ssid.clone();
                         let manual = s.rt.manual;
-                        s.rt.known.confirm_connection(&ssid, manual, now_ms());
+                        if !s.rt.net.as_ref().is_some_and(|n| n.eap_profile.is_some() || n.security == "wapi-cert") {
+                            s.rt.known.confirm_connection(&ssid, manual, now_ms());
+                        }
                         s.rt.confirmed = true
                     }
                 } else if !s.rt.answered.contains(&ip) {

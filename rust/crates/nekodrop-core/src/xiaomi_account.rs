@@ -33,6 +33,11 @@ pub const SID: &str = "miconnect";
 
 static RECEIVE_GATE: Mutex<Option<Instant>> = Mutex::new(None);
 
+// A worker keeps its authenticated LAN session in memory. Invalidate it even
+// when the user signs in again without changing any transport settings.
+pub(crate) static ACCOUNT_CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct XiaomiLyraCredentials {
@@ -543,6 +548,7 @@ impl XiaomiLyraAccountManager {
             idm_origin,
         )
         .await?;
+        ACCOUNT_CHANGED.send_replace(());
         {
             let mut gate = RECEIVE_GATE.lock().unwrap_or_else(|e| e.into_inner());
             *gate = None;
@@ -659,6 +665,7 @@ impl XiaomiLyraAccountManager {
         for dir in [Self::account_directory(), Self::receive_account_directory()] {
             let _ = fs::remove_dir_all(dir);
         }
+        ACCOUNT_CHANGED.send_replace(());
     }
 
     pub fn status_line() -> String {

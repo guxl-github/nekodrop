@@ -132,18 +132,22 @@ pub fn taken_by_our_proxy(card: &CardInfo) -> bool {
                 .eq_ignore_ascii_case(&card.profile.proxy_provider))
 }
 
-/// Whether the vendor driver is cleanly started for `instance_id` using `inf`.
-pub fn vendor_driver_started(card: Option<&CardInfo>, instance_id: &str, inf: &str) -> bool {
+/// Whether this exact instance already has the requested native INF attached.
+pub fn vendor_driver_bound(card: Option<&CardInfo>, instance_id: &str, inf: &str) -> bool {
     let Some(card) = card else {
         return false;
     };
-    card.started
-        && card.problem == 0
-        && !card.service.is_empty()
+    !card.service.is_empty()
         && !card.inf_path.is_empty()
         && card.instance_id.eq_ignore_ascii_case(instance_id)
         && file_name_str(&card.inf_path).eq_ignore_ascii_case(file_name_str(inf))
         && !bound_to_our_proxy(card)
+}
+
+/// A bound INF and a successfully started device are separate PnP states.
+pub fn vendor_driver_started(card: Option<&CardInfo>, instance_id: &str, inf: &str) -> bool {
+    card.is_some_and(|c| c.started && c.problem == 0)
+        && vendor_driver_bound(card, instance_id, inf)
 }
 
 /// Entry representing a published INF file candidate in `%SystemRoot%\INF`.

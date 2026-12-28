@@ -246,3 +246,20 @@ async fn segmented_messages() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+impl Link {
+    pub(super) async fn pinned(ip: Ipv4Addr, peer: SocketAddrV4) -> Result<Self> {
+        let socket = UdpSocket::bind((ip, 0)).await?;
+        ensure(nekodrop_transfer::netif::pin_unicast_if_v4(&socket, ip)?, "interface not pinned")?;
+        socket.connect(peer).await?;
+        Self::start(socket, None)
+    }
+
+    pub(super) fn ble_transport(
+        sender: mpsc::Sender<Vec<u8>>,
+        reader: mpsc::Receiver<Vec<u8>>,
+    ) -> Self {
+        Self { port: 0, sender, reader }
+    }
+}

@@ -1307,7 +1307,7 @@ bool MtkDevice::mcu_set_eeprom() {
     uint8_t buffer_mode;
     uint8_t format;
     uint16_t len;
-  } req{0 /* EE_MODE_EFUSE */, 0 /* EE_FORMAT_WHOLE */, 0};
+  } req{0 /* EE_MODE_EFUSE */, 1 /* EE_FORMAT_WHOLE */, 0};
   return mcu_send(MCU_CMD_EXT_CID, MCU_EXT_CMD_EFUSE_BUFFER_MODE, MCU_Q_SET, &req, sizeof(req),
                   true);
 }

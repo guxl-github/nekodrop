@@ -107,7 +107,9 @@ public static class CardCatalog
     static readonly AdapterCapabilities Be211Caps = new(true, true, true, 0x2000, SupportsHotMacRotation: false);
     /* Intel 9000-series (Wireless-AC 9560, 8086:A370): monitor and inject only (on-demand),
      * 8 KiB BAR0, 802.11ac (no HE80). */
-    static readonly AdapterCapabilities IwmCaps = new(false, false, false, 0x2000, SupportsHotMacRotation: false);
+    static readonly AdapterCapabilities IwmCaps = new(true, false, false, 0x2000, SupportsHotMacRotation: false);
+    /// <summary>The 9260 stays on demand: Wi-Fi beside AirDrop is only known to work on the 9560.</summary>
+    static readonly AdapterCapabilities Iwm9260Caps = IwmCaps with { SupportsConcurrentWifi = false };
 
     /* The card completes no frame that waits for an acknowledgement on 2.4 GHz
      * (mtradio's --test-kinds), and a station's every frame does: 5 GHz only.
@@ -178,11 +180,11 @@ public static class CardCatalog
         new AdapterProfile("8086", "272B", "Intel", "BE200 (experimental)", ChipKind.Iwx, Be200Caps,
             ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true, RadioFamily: "be200"),
         // Built-in Intel 9000-series Wireless-AC 9560 (iwmradio/, nekodrop-radio-iwm.exe):
-        // experimental, AWDL monitor and inject only (on-demand), 8 KiB BAR0.
+        // experimental, AWDL beside a station on the same channel, 8 KiB BAR0.
         new AdapterProfile("8086", "A370", "Intel", "Wireless-AC 9560 (9000, experimental)", ChipKind.Iwm, IwmCaps,
             ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
         // The same generation as a PCIe card (#777): own firmware, same backend.
-        new AdapterProfile("8086", "2526", "Intel", "Wireless-AC 9260 (9000, experimental)", ChipKind.Iwm, IwmCaps,
+        new AdapterProfile("8086", "2526", "Intel", "Wireless-AC 9260 (9000, experimental)", ChipKind.Iwm, Iwm9260Caps,
             ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
         // Built-in on-demand backend (winawdl's devourer, nekodrop-radio-rtl.exe):
         // monitor and inject only (no station, so Concurrent runs OnDemand), and
@@ -1413,7 +1415,7 @@ public static class CardCatalog
                   "manual be200 on another device never takes --he80");
         }
 
-        // Built-in Intel 9560 (8086:A370, 9000-series): experimental, on-demand only.
+        // Built-in Intel 9560 (8086:A370, 9000-series): experimental, with concurrent Wi-Fi.
         Check(MatchActive(@"PCI\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\4&1") is { Active: true, Chip: ChipKind.Iwm, FamilyName: "Wireless-AC 9260 (9000, experimental)" },
               "8086:2526 active profile");
         const string iwmId = @"PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3";
@@ -1422,12 +1424,13 @@ public static class CardCatalog
               "8086:A370 active profile");
         if (iwm is not null)
         {
-            Check(iwm.Capabilities == IwmCaps && !iwm.Capabilities.SupportsConcurrentWifi && iwm.Capabilities.MinBarBytes == 0x2000,
+            Check(iwm.Capabilities == IwmCaps && iwm.Capabilities.SupportsConcurrentWifi && iwm.Capabilities.MinBarBytes == 0x2000,
                   "8086:A370 capabilities");
-            Check(EffectiveMode(NetMode.Concurrent, iwm.Capabilities) == NetMode.OnDemand, "8086:A370 Concurrent not forced to OnDemand");
+            Check(EffectiveMode(NetMode.Concurrent, iwm.Capabilities) == NetMode.Concurrent, "8086:A370 Concurrent mode");
+            Check(EffectiveMode(NetMode.Concurrent, Iwm9260Caps) == NetMode.OnDemand, "8086:2526 Concurrent not forced to OnDemand");
             Check(SupportedOptions(iwm) == RadioOptions.None, "8086:A370 supported options");
             Check(SameLaunch(BuildRadioLaunch(iwm, 44, "US", @"C:\run\sta.conf", true, true, true, true, true),
-                             "nekodrop-radio-iwm.exe", "44", "--width", "80", "--country", "US"),
+                             "nekodrop-radio-iwm.exe", "44", "--width", "80", "--country", "US", "--sta-config", @"C:\run\sta.conf"),
                   "8086:A370 ch 44 US launch args");
             Check(SameLaunch(BuildRadioLaunch(iwm, 6, "ZZ", null, true, false),
                              "nekodrop-radio-iwm.exe", "6", "--width", "20"),

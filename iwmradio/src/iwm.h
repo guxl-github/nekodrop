@@ -14,6 +14,8 @@
 #include "iwmreg.h"
 #include "proxy.h"
 #include "rx_reorder.h"
+#include "sta_device.h"
+#include "sta_host_cipher.h"
 
 struct IwmRxFrame {
   const uint8_t *data = nullptr;
@@ -22,6 +24,7 @@ struct IwmRxFrame {
   int8_t rssi_dbm = -100;
   uint32_t rate_n_flags = 0;
   uint64_t tsf = 0;
+  uint16_t status = 0; /* IWM_RX_MPDU_RES_STATUS_* */
 };
 
 struct IwmAggStats {
@@ -61,9 +64,18 @@ public:
 
   /* Stage 4: configure monitor/listener on given channel (e.g. 44/149) and width (20/40/80 MHz). */
   bool start_monitor(uint8_t channel, unsigned width_mhz, const uint8_t mac[6]);
+  /* EXPERIMENT: STA-first bring-up (no listener). Sets PHY channel for the STA MAC,
+   * mirroring PoC sta_start order (PHY MODIFY -> MAC ADD -> BINDING -> queues -> ADD_STA). */
+  bool prepare_sta_first(uint8_t channel, unsigned width_mhz);
   bool set_channel(uint8_t channel, unsigned width_mhz);
   bool set_mac_address(const uint8_t mac[6]);
   bool set_country(const std::string &alpha2);
+
+  /* Firmware UMAC scan (Wi-Fi list while the listener / station stays up). */
+  bool umac_scan(const uint8_t *ssid, size_t ssid_len);
+  bool scan_running() const { return _scan_running; }
+  bool take_scan_complete();
+  void scan_abort();
 
   /* RX Block Ack (ADDBA) session management and promiscuous filter toggle.
    * Must be called outside the poll() callback (sends synchronous FW commands). */
@@ -120,9 +132,77 @@ public:
   bool recover(std::string &error);
 
   bool healthy() const { return !_fw_error && !_proxy.failed(); }
+  /* Read CSR_INT once: FH_TX chunk flag or a fatal error (periodic health check). */
+  int poll_intr_now();
   const std::array<uint8_t, 6> &hw_mac() const { return _hw_mac; }
   uint32_t hw_rev() const { return _hw_rev; }
   uint32_t hw_rf_id() const { return _hw_rf_id; }
+
+  /* ---- Wi-Fi station backend (StaDevice contract, see sta_device.h) ---- */
+  bool sta_join(const StaParams &p);
+  bool sta_associated(uint16_t aid, uint8_t dtim_period);
+  void sta_join_update(const StaParams &p);
+  bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]);
+  bool sta_host_bip() const { return true; }
+  bool sta_gcmp() const { return true; }
+  bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite);
+  bool sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t rsc);
+  bool sta_set_mfp(bool on) { _sta_pmf = on; return true; }
+  bool sta_open_protected(RxFrame &rf, std::vector<uint8_t> &clear);
+  /* sec_ctl is chosen per frame, so message 4 still leaves in the clear. */
+  bool sta_keys_before_m4() const { return true; }
+  bool sta_set_igtk(unsigned, const uint8_t[16], uint64_t) { return false; }
+  bool sta_rate_control() { return false; }
+  bool sta_tlc() const { return false; }
+  bool sta_he_capable() const { return false; }
+  void note_sta_rx_decrypted() { _sta_rx_decrypted++; }
+  void note_sta_rx_dec_error() { _sta_rx_dec_errors++; }
+  int sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt, bool kick = true);
+  void sta_kick_tx();
+  bool sta_tx_has_room() const;
+  bool sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window);
+  bool sta_remove_rx_ba(unsigned tid);
+  /* Station TX A-MPDU on TID 0 (DQA queue 11): the host asks the AP for a TX
+   * Block Ack (wifi_sta.cpp tick), then frames of the station go out as QoS
+   * data through an aggregating SCD queue, so the firmware packs Windows' TCP
+   * ACK stream into A-MPDUs instead of one TXOP per ACK. */
+  bool sta_tx_agg_capable() const { return true; }
+  bool sta_fw_ba() const { return false; }
+  bool sta_tx_agg_setup();
+  bool sta_tx_agg_enable(bool on);
+  bool sta_tx_agg_flush();
+  bool sta_tx_agg_ready() const { return _sta_agg_queue_enabled && _sta_agg_active && !_fw_error; }
+  uint16_t sta_tx_agg_seq() const { return _sta_agg_seq; }
+  unsigned sta_tx_agg_queued() const { return _sta_aggq.queued; }
+  unsigned sta_tx_agg_cap() const { return 64; }
+  int sta_transmit_agg(const uint8_t *frame, size_t len, bool encrypt, bool kick = true);
+  void sta_kick_tx_agg();
+  uint64_t sta_agg_submitted() const { return _sta_agg_submitted; }
+  uint64_t sta_agg_txresp() const { return _sta_agg_txresp; }
+  uint64_t sta_agg_notifs() const { return _sta_agg_notifs; }
+  uint64_t sta_agg_txed() const { return _sta_agg_txed; }
+  uint64_t sta_agg_acked() const { return _sta_agg_acked; }
+  bool sta_pause(bool) { return false; }
+  void sta_leave();
+  void sta_service();
+  bool sta_leave_pending() const { return _sta_leave_pending; }
+  const StaParams &sta_params() const { return _sta_params; }
+  bool sta_active() const { return _sta_active; }
+  bool sta_associated_now() const { return _sta_assoc; }
+  uint64_t sta_tx_acked() const { return _sta_tx_acked; }
+  uint64_t sta_tx_failed() const { return _sta_tx_failed; }
+  uint64_t sta_tx_submitted() const { return _sta_tx_submitted; }
+  uint64_t sta_rx_decrypted() const { return _sta_rx_decrypted; }
+  uint64_t sta_rx_dec_errors() const { return _sta_rx_dec_errors; }
+  uint64_t sta_key_errors() const { return _sta_key_errors; }
+  uint16_t sta_last_tx_status() const { return _sta_last_tx_status; }
+  uint64_t rb_processed() const { return _rb_n; }
+  void io_stats(uint64_t &rd_n, uint64_t &rd_us, uint64_t &wr_n, uint64_t &wr_us) const {
+    rd_n = _io_rd_n;
+    rd_us = _io_rd_us;
+    wr_n = _io_wr_n;
+    wr_us = _io_wr_us;
+  }
 
 private:
   struct TxRing {
@@ -226,8 +306,27 @@ private:
   bool send_mcc_update(const char alpha2[2]);
   bool send_mcast_filter_pass_all();
   bool send_mac_power();
-  bool send_time_quota();
+  bool send_mac_power_for(uint32_t mac_id_and_color);
+  bool send_time_quota(bool with_sta_binding = false);
   bool disable_beacon_filter();
+  bool send_scan_config();
+
+  /* Wi-Fi station helpers (BSS_STA on MAC 0; shares PHY 0/binding 0 on same
+   * channel or uses PHY 1/binding 1 for cross-channel concurrency). */
+  bool send_mac_ctxt_sta(uint32_t action, const StaParams &p, bool associated, uint16_t aid, uint16_t bi,
+                         uint8_t dtim_period);
+  bool send_binding_shared(bool with_sta);
+  bool send_binding_sta(uint32_t action, uint8_t channel);
+  bool add_sta_self(const StaParams &p, bool associated);
+  bool send_sta_protect_session();
+  bool sta_unprotect_session();
+  bool send_sta_lq();
+  bool sta_install_key(bool group, unsigned key_index, const uint8_t key[16]);
+  bool sta_do_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window);
+  bool sta_do_remove_rx_ba(unsigned tid);
+  uint32_t sta_tx_rate(const TxRate &rate) const;
+  bool sta_tx_frame(const uint8_t *frame, size_t len, const TxRate &rate, bool encrypt, uint8_t ac, bool kick);
+  void sta_teardown(bool full);
 
   /* Peer RX & TX Block Ack helpers (stations 3..8, bound to listener MAC 0) */
   static constexpr unsigned kPeerSlots = 6;
@@ -266,10 +365,13 @@ private:
   uint8_t _auxqid = IWM_DQA_AUX_QUEUE;
   uint8_t _monqid = IWM_DQA_INJECT_MONITOR_QUEUE;
   uint8_t _aggqid = IWM_FIRST_AGG_TX_QUEUE;
+  uint8_t _sta_aggqid = static_cast<uint8_t>(IWM_FIRST_AGG_TX_QUEUE + 1);
   TxRing _cmdq;
   TxRing _auxq;
   TxRing _monq;
   TxRing _aggq;
+  TxRing _sta_aggq; /* station TX A-MPDU queue (qid 11, TID 0) */
+  std::array<TxRing, IWM_AC_NUM> _sta_q{};
 
   DmaBuf _kw_dma;
   DmaBuf _sched_dma;
@@ -296,6 +398,7 @@ private:
 
   /* Synchronization flags for polling state machine */
   bool _fw_chunk_done = false;
+  bool _intr_poll = false;
   bool _alive_seen = false;
   bool _alive_ok = false;
   bool _init_complete = false;
@@ -377,6 +480,7 @@ private:
   RxReorder _reorder;
   const RxFn *_active_rx_cb = nullptr;
   bool _mac_added = false;
+  bool _sta_first_mode = false;
   bool _promisc = true;
   bool _ba_station = false;
   uint8_t _ba_tids = 0;
@@ -388,4 +492,51 @@ private:
   uint16_t _agg_seq = 0;
   uint32_t _ba_epoch = 0;
   IwmAggStats _agg_stats{};
+
+  /* Wi-Fi station state */
+  StaParams _sta_params{};
+  bool _sta_active = false;
+  bool _sta_assoc = false;
+  bool _scan_running = false;
+  bool _scan_done = false;
+  uint32_t _scan_uid = 0;
+  bool _sta_mac_added = false;
+  bool _sta_binding_added = false;
+  bool _sta_shared_binding = false;
+  bool _sta_leave_pending = false;
+  struct PendingStaBa { bool add = false; unsigned tid = 0; uint16_t ssn = 0, window = 0; };
+  std::deque<PendingStaBa> _sta_ba_pending;
+  bool _sta_time_event_active = false;
+  uint32_t _sta_time_event_uid = 0;
+  uint8_t _sta_ba_tids = 0;
+  uint8_t _sta_baid[8]{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  bool _sta_pmf = false;
+  StaHostCipher _sta_pair, _sta_group;
+  std::vector<uint8_t> _sta_sealed;
+  uint8_t _sta_ptk[16]{};
+  uint8_t _sta_gtk[16]{};
+  uint8_t _sta_gtk_idx = 1;
+  bool _sta_ptk_valid = false;
+  bool _sta_gtk_valid = false;
+  uint64_t _sta_ptk_pn = 0;
+  uint64_t _sta_gtk_pn = 0;
+  uint64_t _sta_tx_submitted = 0;
+  uint64_t _sta_tx_acked = 0;
+  uint64_t _sta_tx_failed = 0;
+  uint64_t _sta_rx_decrypted = 0;
+  uint64_t _sta_rx_dec_errors = 0;
+  uint64_t _sta_key_errors = 0;
+  uint16_t _sta_last_tx_status = 0;
+  uint8_t _sta_tx_kick_mask = 0;
+  /* Station TX aggregation state (DQA queue 11, TID 0) */
+  bool _sta_agg_queue_enabled = false;
+  bool _sta_agg_active = false;
+  uint16_t _sta_agg_seq = 0;
+  uint64_t _sta_agg_submitted = 0;
+  uint64_t _sta_agg_txresp = 0;
+  uint64_t _sta_agg_notifs = 0;
+  uint64_t _sta_agg_txed = 0;
+  uint64_t _sta_agg_acked = 0;
+  uint64_t _io_rd_n = 0, _io_rd_us = 0, _io_wr_n = 0, _io_wr_us = 0;
+  uint64_t _rb_n = 0;
 };

@@ -14,7 +14,8 @@ namespace wpa3 {
 
 /* ------------------------------------------------------------ KDF, CMAC */
 
-bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+template <size_t N, auto hmac>
+static bool kdf(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
                 size_t context_len, uint8_t *out, size_t bits) {
   const size_t label_len = std::strlen(label), total = bits / 8;
   std::vector<uint8_t> buf(2 + label_len + context_len + 2);
@@ -26,13 +27,23 @@ bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uin
   for (uint16_t counter = 1; pos < total; counter++) {
     buf[0] = static_cast<uint8_t>(counter);
     buf[1] = static_cast<uint8_t>(counter >> 8);
-    uint8_t h[32];
-    if (!crypto::hmac_sha256(key, key_len, buf.data(), buf.size(), h)) return false;
-    const size_t n = total - pos < 32 ? total - pos : 32;
+    uint8_t h[N];
+    if (!hmac(key, key_len, buf.data(), buf.size(), h)) return false;
+    const size_t n = total - pos < N ? total - pos : N;
     std::memcpy(out + pos, h, n);
     pos += n;
   }
   return true;
+}
+
+bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+                size_t context_len, uint8_t *out, size_t bits) {
+  return kdf<32, crypto::hmac_sha256>(key, key_len, label, context, context_len, out, bits);
+}
+
+bool kdf_sha384(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+                size_t context_len, uint8_t *out, size_t bits) {
+  return kdf<48, crypto::hmac_sha384>(key, key_len, label, context, context_len, out, bits);
 }
 
 namespace {
@@ -367,7 +378,21 @@ bool p256_mul_base(const uint8_t scalar[32], uint8_t out[64]) { return store(mul
 
 /* ------------------------------------------------------------------ SAE */
 
+extern "C" int neko_sae_h2e_19(const uint8_t *ssid, size_t ssid_len, const uint8_t *password,
+                                  size_t password_len, const uint8_t own[6], const uint8_t peer[6],
+                                  uint8_t out[64]);
+
+bool Sae::prepare_h2e(const uint8_t own[6], const uint8_t peer[6], const std::string &ssid,
+                      const std::string &password) {
+  _h2e = true;
+  _have_pwe = neko_sae_h2e_19(reinterpret_cast<const uint8_t *>(ssid.data()), ssid.size(),
+                              reinterpret_cast<const uint8_t *>(password.data()), password.size(),
+                              own, peer, _pwe) == 1;
+  return _have_pwe;
+}
+
 bool Sae::prepare(const uint8_t own[6], const uint8_t peer[6], const std::string &password) {
+  _h2e = _have_pwe = false;
   const Mod &f = F();
   uint8_t addrs[12];
   const bool own_high = std::memcmp(own, peer, 6) > 0;
@@ -434,9 +459,14 @@ bool Sae::commit(const uint8_t *rand, const uint8_t *mask) {
 
 std::vector<uint8_t> Sae::commit_body(const std::vector<uint8_t> &token) const {
   std::vector<uint8_t> b = {19, 0};
-  b.insert(b.end(), token.begin(), token.end());
+  if (!_h2e) b.insert(b.end(), token.begin(), token.end());
   b.insert(b.end(), _scalar, _scalar + 32);
   b.insert(b.end(), _element, _element + 64);
+  if (_h2e && !token.empty()) {
+    if (token.size() > 254) return {};
+    b.insert(b.end(), {255, static_cast<uint8_t>(token.size() + 1), 93});
+    b.insert(b.end(), token.begin(), token.end());
+  }
   return b;
 }
 

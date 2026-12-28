@@ -36,6 +36,7 @@
  * contract: shared with KernelDevice and future backends, which need none of
  * the headers above. */
 #include "radio_backend.h"
+#include "sta_rsn.h"
 /* Host-side Block Ack receive reordering (rx_reorder.h; RxFrame comes from
  * radio_backend.h above). */
 #include "rx_reorder.h"
@@ -229,10 +230,19 @@ public:
     _sta.ap_he = p.ap_he;
   }
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]);
+  bool sta_tkip() const;
+  bool sta_gcmp() const { return true; }
+  bool sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite);
   /* 802.11w: management frame protection for the AP station, and the AP's
    * integrity group key (BIP-CMAC-128, key ID 4 or 5). */
   bool sta_set_mfp(bool on);
-  bool sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rsc);
+  bool sta_bip_gmac256() const { return true; }
+  bool sta_set_igtk(unsigned id, const uint8_t key[16], uint64_t rsc) {
+    return install_igtk(id, key, rsc, false);
+  }
+  bool sta_set_igtk256(unsigned id, const uint8_t key[32], uint64_t rsc) {
+    return install_igtk(id, key, rsc, true);
+  }
   /* Firmware rate control for the AP (itlwm's iwx_rs_init); afterwards
    * frames sent with TxRate::Auto use it. */
   bool sta_rate_control();
@@ -620,7 +630,8 @@ private:
   uint64_t _sta_tx_media_us = 0, _sta_tx_retries = 0, _sta_tx_rts_fail = 0, _sta_ring_full = 0;
   uint16_t _sta_aid = 0;
   uint8_t _sta_dtim = 1, _sta_ba_tids = 0, _sta_gtk_mask = 0, _sta_igtk_id = 0;
-  uint32_t _sta_ptk_flags = 0;
+  bool install_igtk(unsigned id, const uint8_t *key, uint64_t rsc, bool gmac256);
+  uint32_t _sta_igtk_flags = 0, _sta_ptk_flags = 0, _sta_gtk_flags[4] = {};
   uint8_t _sta_baid[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   unsigned _sta_tx_acked = 0, _sta_tx_failed = 0, _sta_tx_fail_logged = 0, _sta_tx_submitted = 0;
   uint32_t _sta_tx_last_rate = 0;

@@ -195,6 +195,13 @@ jobs:
           path: rust/target/release/nekodrop-gpui.exe
           retention-days: 3
           if-no-files-found: error
+      - name: Windows accessibility smoke test
+        shell: pwsh
+        run: |
+          foreach ($mode in 'offer','keyboard','settings') {
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File ./scripts/test-windows-accessibility.ps1 -Exe ./rust/target/release/nekodrop-gpui.exe -Mode $mode
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Client self-tests and offline snapshots
         shell: pwsh
         run: |

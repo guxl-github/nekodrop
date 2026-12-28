@@ -113,6 +113,13 @@ bool iwm_load_firmware_file(const std::string &path, IwmFwImage &out, std::strin
         }
         break;
       }
+      case 31: /* IWM_UCODE_TLV_N_SCAN_CHANNELS */ {
+        if (l >= 4) {
+          const uint32_t n = rd32(v);
+          if (n >= 1 && n <= 52) out.n_scan_channels = n;
+        }
+        break;
+      }
       case 32: /* IWM_UCODE_TLV_PAGING */ {
         if (l >= 4) out.paging_mem_size = rd32(v);
         break;

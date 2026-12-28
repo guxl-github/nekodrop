@@ -106,8 +106,45 @@ bool pmk_from_passphrase(const std::string &passphrase, const std::string &ssid,
                                (PUCHAR)ssid.data(), static_cast<ULONG>(ssid.size()), 4096, pmk, 32, 0) == 0;
 }
 
+bool wpa1_mic(const uint8_t kck[16], const uint8_t *data, size_t len, uint8_t out[16]) {
+  BOOLEAN fips = FALSE;
+  if (BCryptGetFipsAlgorithmMode(&fips) < 0 || fips) return false;
+  static const AlgHolder mac(BCRYPT_MD5_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+  return hmac_with(mac.h, kck, 16, data, len, out, 16);
+}
+
+bool wpa1_key_data(const uint8_t kek[16], const uint8_t iv[16], const uint8_t *input, size_t len,
+                   std::vector<uint8_t> &out) {
+  out.clear();
+  BOOLEAN fips = FALSE;
+  if (!input || !len || len > 4096 || BCryptGetFipsAlgorithmMode(&fips) < 0 || fips) return false;
+  static const AlgHolder rc4(BCRYPT_RC4_ALGORITHM, 0);
+  if (!rc4.h) return false;
+  uint8_t material[32];
+  std::memcpy(material, iv, 16);
+  std::memcpy(material + 16, kek, 16);
+  BCRYPT_KEY_HANDLE key = nullptr;
+  const auto status = BCryptGenerateSymmetricKey(rc4.h, &key, nullptr, 0, material, 32, 0);
+  SecureZeroMemory(material, sizeof(material));
+  if (status < 0) return false;
+  // Descriptor version 1 discards the first 256 bytes.
+  std::vector<uint8_t> data(256 + len);
+  std::memcpy(data.data() + 256, input, len);
+  ULONG n = static_cast<ULONG>(data.size()), done = 0;
+  const bool ok = BCryptDecrypt(key, data.data(), n, nullptr, nullptr, 0, data.data(), n, &done, 0) >= 0 && done == n;
+  BCryptDestroyKey(key);
+  if (ok) out.assign(data.begin() + 256, data.end());
+  SecureZeroMemory(data.data(), data.size());
+  return ok;
+}
+
 bool hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t out[20]) {
   return hmac_with(alg_sha1_hmac(), key, key_len, data, len, out, 20);
+}
+
+bool hmac_sha384(const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t out[48]) {
+  static const AlgHolder sha384(BCRYPT_SHA384_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+  return hmac_with(sha384.h, key, key_len, data, len, out, 48);
 }
 
 bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t out[32]) {

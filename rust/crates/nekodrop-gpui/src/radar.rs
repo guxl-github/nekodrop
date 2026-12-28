@@ -126,7 +126,32 @@ pub(super) fn radar_status(p:&serde_json::Value,width:f32,cx:&App)->String{
         return compact_routes(nearby::field(p,"onlineCount"),routes,|text|
             pages::measure_text(cx,text,11.5,FontWeight::NORMAL)+9.<=width);
     }
-    nearby::peer_status(p).into_owned()
+    whole_parts(&nearby::peer_status(p),|text|
+        pages::measure_text(cx,text,11.5,FontWeight::NORMAL)+4.<=width).to_owned()
+}
+// Leave out the last parts of a status rather than cut one in half: without
+// room for the speed, "Sending 42% · 48.5 MB/s" becomes "Sending 42%".
+fn whole_parts(status:&str,fits:impl Fn(&str)->bool)->&str{
+    let mut kept=status;
+    while let Some((rest,last))=kept.rsplit_once(" · ") {
+        // A speed gets the room of its longest form, or it would come and go
+        // each time it passes 10 or 100.
+        let speed=last.strip_suffix("B/s").and_then(|v|v.split_once(' '));
+        if speed.map_or_else(||fits(kept),|(_,unit)|fits(&format!("{rest} · 888.8 {unit}B/s"))) {break}
+        kept=rest;
+    }
+    kept
+}
+
+#[::core::prelude::v1::test]
+fn a_status_drops_whole_parts_and_the_speed_does_not_flicker(){
+    let at=|room:usize,s:&'static str|whole_parts(s,|t|t.chars().count()<=room);
+    assert_eq!(at(24,"Sending 42% · 48.5 MB/s"),"Sending 42% · 48.5 MB/s");
+    for speed in ["Sending 42% · 9.9 MB/s","Sending 42% · 48.5 MB/s","Sending 42% · 120.3 MB/s"] {
+        assert_eq!(at(23,speed),"Sending 42%");
+    }
+    assert_eq!(at(5,"Sending 42%"),"Sending 42%");
+    assert_eq!(at(10,"AirDrop · LocalSend · Quick Share"),"AirDrop");
 }
 
 #[::core::prelude::v1::test]
@@ -150,7 +175,7 @@ fn ring_radii(outer:f32,count:usize)->Vec<f32> {
         n => (1..=n).map(|i|29.+(outer-29.)*i as f32/n as f32).collect(),
     }
 }
-fn polygon(center:Point<Pixels>,r:f32,shape:parts::Outline)->Option<Path<Pixels>> {
+fn polygon(center:Point<Pixels>,r:f32,shape:parts::Outline)->Option<Path> {
     let mut path=PathBuilder::fill();
     for i in 0..360 {
         let a=TAU*i as f32/360.;
@@ -836,7 +861,7 @@ impl Ui {
         }
         d
     }
-    fn channels_closed(&self) -> bool {
+    pub(super) fn channels_closed(&self) -> bool {
         self.offline
             || (!self.demo
                 && !self.options.is_empty()
@@ -928,28 +953,6 @@ impl Ui {
         }
         None
     }
-    pub(super) fn status_button(&self,root:Div,height:f32,cx:&mut Context<Self>)->Div{
-        let closed=self.channels_closed();
-        let paused=!closed && self.state.airdrop_issue.is_some();
-        let ready=!closed && !paused && (self.demo || self.state.online);
-        let label=if closed{L::t("pill.off")}else if paused{L::t("pill.airPaused")}
-            else if ready{L::t("pill.ready")}
-            else if self.live.is_none(){L::t("pill.preview")}
-            else if self.state.version==0{L::t("status.starting")}else{L::t("pill.waiting")};
-        let width=(pages::measure_text(cx,&label,12.,FontWeight::NORMAL)+42.).clamp(72.,130.);
-        let opened=self.quick_popup.is_some();
-        let header_y=skin::layout().header_y(height);
-        let entry=at(if skin::mac(){190.}else{138.},header_y+6.,width,28.).shape(Part::Chip, 7.)
-            .when(opened,|d|d.bg(rgb(TINT)))
-            .hover(|s|s.bg(rgb(TINT)))
-            .child(disc(10.,14.,3.5,if paused{RED}else if ready{TEAL}else{SUB}))
-            .child(txt(20.,14.,width-37.,label,12.,SUB))
-            .child(icon(width-10.,14.,if opened{"\u{e70e}"}else{"\u{e70d}"},8.,SUB));
-        root.child(press(entry,2,cx,|s,_,_|{
-            s.recv_popup=None;
-            if s.quick_popup.take().is_none(){s.quick_popup=Some(Instant::now())}
-        }))
-    }
     // RadarView.OnHostPreviewKeyDown: Esc drops an armed cancel without cancelling the transfer.
     // SendWindow.xaml:72 IsCancel makes Esc close the Send window (only once nothing is armed).
     // Ctrl+V stages the clipboard like 粘贴.
@@ -960,7 +963,7 @@ impl Ui {
             return;
         }
         if key == "v" && e.keystroke.modifiers.control {
-            self.paste()
+            self.stage_clipboard()
         } else if key == "escape" {
             if self.state.devices.iter().any(|p| p["confirmCancel"] == true) {
                 self.dispatch(live::Action::Transfer(
@@ -1076,7 +1079,7 @@ impl Ui {
                     txt(paste_x, hy, paste_w, paste, 12., SUB),
                     905,
                     cx,
-                    |s, _, _| s.paste(),
+                    |s, _, _| s.stage_clipboard(),
                 ))
                 .child(click(
                     txt(clear_x, hy, clear_w, clear, 12., SUB),
@@ -1226,7 +1229,7 @@ impl Ui {
                             71200 + i,
                             cx,
                             move |s, _, _| s.dispatch(live::Action::Unstage(file.clone())),
-                        )),
+                        ).aria_label(format!("{} · {}", L::t("set.remove"),name))),
                 );
                 x += 6. + size;
             }
@@ -1414,7 +1417,7 @@ impl Ui {
                 button(width-24.-paste_w, files_y+14., paste_w, 32., L::t("main.paste"), false),
                 907,
                 cx,
-                |s, _, _| s.paste(),
+                |s, _, _| s.stage_clipboard(),
             ))
             .when(extra > 0., |v| {
                 v.child(
@@ -1490,7 +1493,7 @@ impl Ui {
                 .id("scroll")
                 .track_scroll(&self.scroll)
                 .overflow_y_scroll()
-                .child(body.on_scroll_wheel(cx.listener(Self::wheel))),
+                .child(body.on_scroll(cx.listener(Self::wheel))),
         )
         .when(viewport < full, |root| {
             root.child(self.scrollbar(width - 6.5, 5., top, track,

@@ -29,11 +29,12 @@ target_link_libraries(iwm_probe PRIVATE radiocommon winmm advapi32)
 add_executable(nekodrop-radio-iwm
   src/iwm_radio_main.cpp
   src/iwm.cpp
+  src/iwm_sta.cpp
   src/iwm_fw.cpp
 )
 target_compile_definitions(nekodrop-radio-iwm PRIVATE ${IWM_DEFS})
 target_compile_options(nekodrop-radio-iwm PRIVATE ${IWM_OPTS})
-target_link_libraries(nekodrop-radio-iwm PRIVATE radiocommon winmm advapi32)
+target_link_libraries(nekodrop-radio-iwm PRIVATE radiocommon_sta winmm advapi32)
 
 add_executable(iwm_selftest
   tests/iwm_selftest.cpp

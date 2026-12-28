@@ -61,6 +61,16 @@ int main(int argc, char **argv) {
       std::printf("FAIL MGMT_MCAST_KEY v2 wire image for slot %u\n", id);
       ++failures;
     }
+    uint8_t wide[32];
+    for (unsigned i = 0; i < 32; ++i) wide[i] = uint8_t(1 + i);
+    const auto gmac = iwx_igtk_cmd_v2(id, wide, 0x060504030201ULL, true);
+    expected[0] = 5;
+    expected[1] = 0x10;
+    std::memcpy(expected + 4, wide, 32);
+    if (std::memcmp(&gmac, expected, sizeof(expected))) {
+      std::printf("FAIL BIP-GMAC-256 wire image for slot %u\n", id);
+      ++failures;
+    }
   }
   static_assert(iwx_primary80_position(140) == IWX_PHY_VHT_CTRL_POS_1_ABOVE);
   static_assert(iwx_primary80_position(136) == IWX_PHY_VHT_CTRL_POS_1_BELOW);

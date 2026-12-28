@@ -200,7 +200,7 @@ impl Ui {
                 )),
         );
         let y = files.row(cx, L::t("set.sortReceivedFiles"), String::new(), 40., false);
-        files.child(click(
+        files.child(accessibility::toggle(click(
             pages::toggle(482., y - 10., self.sort, self.still),
             50,
             cx,
@@ -208,7 +208,7 @@ impl Ui {
                 s.sort = !s.sort;
                 s.language_open = None;
             },
-        ));
+        ), L::t("set.sortReceivedFiles"), self.sort));
         let mut sort_anchor = 0.;
         if self.sort {
             let cy = files.row(
@@ -406,12 +406,12 @@ impl Ui {
                 40.,
                 false,
             );
-            finder.child(click(
+            finder.child(accessibility::toggle(click(
                 pages::toggle(482., mid - 10., self.finder_look, self.still),
                 87,
                 cx,
                 |s, _, _| s.finder_look = !s.finder_look,
-            ));
+            ), L::t("set.finderLook"), self.finder_look));
             root = finder.place(root, &mut top);
         }
         (self.target_card(root, top, cx), [lang_anchor, sort_anchor, font_anchor])
@@ -439,25 +439,25 @@ impl Ui {
         let custom = current != DEFAULT_HOTKEY;
         let mut group = forms::Group::new();
         let y = group.row(cx, L::t("set.startup"), String::new(), 40., false);
-        group.child(click(
+        group.child(accessibility::toggle(click(
             pages::toggle(482., y - 10., startup, self.still),
             89600,
             cx,
             move |s, _, _| s.prefs.general.startup = Some(!startup),
-        ));
+        ), L::t("set.startup"), startup));
         let y = group.row(cx, L::t("set.hotkey"), hint, 40., false);
-        group.child(click(
+        group.child(accessibility::toggle(click(
             pages::toggle(482., y - 10., hotkey, self.still),
             89601,
             cx,
-            move |s, w, _| {
+            move |s, w, cx| {
                 s.prefs.general.hotkey = Some(!hotkey);
                 if hotkey {
                     s.prefs.general.recording = false;
-                    w.blur();
+                    w.blur(cx);
                 }
             },
-        ));
+        ), L::t("set.hotkey"), hotkey));
         if let Some(focus) = g.focus.as_ref().filter(|_| hotkey) {
             let y = group.height;
             group.height += 44.;
@@ -470,7 +470,7 @@ impl Ui {
                 .on_mouse_down_out(cx.listener(|s, _, w, cx| {
                     if s.prefs.general.recording {
                         s.prefs.general.recording = false;
-                        w.blur();
+                        w.blur(cx);
                         cx.notify();
                     }
                 }))
@@ -485,7 +485,7 @@ impl Ui {
                         // Esc cancels and keeps the previous draft value: only an
                         // accepted chord writes `keys`.
                         g.recording = false;
-                        w.blur();
+                        w.blur(cx);
                         cx.notify();
                         return;
                     }
@@ -494,12 +494,12 @@ impl Ui {
                     };
                     g.keys = Some(v);
                     g.recording = false;
-                    w.blur();
+                    w.blur(cx);
                     cx.notify();
                 }));
-            group.child(click(recorder, 89603, cx, move |s, w, _| {
+            group.child(click(recorder, 89603, cx, move |s, w, cx| {
                 s.prefs.general.recording = true;
-                w.focus(&handle);
+                w.focus(&handle,cx);
             }));
             group.child(click(
                 panel(256., y, 64., 28., skin::button_radius(), skin::DIALOG)
@@ -514,9 +514,9 @@ impl Ui {
                     )),
                 89604,
                 cx,
-                move |s, w, _| {
+                move |s, w, cx| {
                     s.prefs.general.recording = true;
-                    w.focus(&edit_handle);
+                    w.focus(&edit_handle,cx);
                 },
             ));
             if custom {
@@ -531,11 +531,11 @@ impl Ui {
                     )),
                     89602,
                     cx,
-                    |s, w, _| {
+                    |s, w, cx| {
                         let g = &mut s.prefs.general;
                         g.recording = false;
                         g.keys = Some(DEFAULT_HOTKEY.into());
-                        w.blur()
+                        w.blur(cx)
                     },
                 ));
             }

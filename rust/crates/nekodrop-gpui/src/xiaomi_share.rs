@@ -117,6 +117,10 @@ pub fn open(parent: &Ui, cx: &mut App) {
         let _ = existing.update(cx, |_, window, _| window.activate_window());
         return;
     }
+    thread_local! { static OPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if OPENING.with(|flag| flag.replace(true)) {
+        return;
+    }
     let owner = parent.clone();
     let live = parent.live.clone();
     let (target, scale, _) = placement::target(420., 520., false);
@@ -128,7 +132,7 @@ pub fn open(parent: &Ui, cx: &mut App) {
         ),
     );
     let title = L::t("mx.pairTitle");
-    let _ = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -144,9 +148,20 @@ pub fn open(parent: &Ui, cx: &mut App) {
             window.set_window_title(&title);
             let owner = owner.clone();
             let live = live.clone();
-            cx.new(|cx| Pairing::new(owner, live, cx))
+            cx.new(|cx| {
+                let pairing = Pairing::new(owner, live, cx);
+                let focus = pairing.ssid.read(cx).focus.clone();
+                if let Some(handle) = focus { handle.focus(window, cx); }
+                pairing
+            })
         },
     );
+    cx.spawn(async move |_| {
+        if let Err(e) = opening.await {
+            eprintln!("Could not open Xiaomi pairing: {e}");
+        }
+        OPENING.with(|flag| flag.set(false));
+    }).detach();
 }
 
 /// 自绘小按钮（标签来自运行时本地化字符串）。
@@ -175,9 +190,9 @@ struct Pairing {
 
 impl Pairing {
     fn new(owner: Ui, live: Option<live::Live>, cx: &mut Context<Self>) -> Self {
-        let ssid = Edit::make(cx, String::new(), false);
+        let ssid = Edit::named(cx, String::new(), false, L::t("mx.ssid"));
         ssid.update(cx, |edit, _| edit.limit = Some(64));
-        let key = Edit::make(cx, String::new(), true);
+        let key = Edit::named(cx, String::new(), true, L::t("mx.networkKey"));
         key.update(cx, |edit, _| edit.limit = Some(128));
         let mut pairing = Pairing {
             _parent: owner,
@@ -364,6 +379,7 @@ impl Pairing {
 
 impl Render for Pairing {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::LABEL_INDEX.with(|n| n.set(0));
         let endpoint = if self.ready && !self.ip.is_empty() {
             L::f("mx.endpoint", &[&self.ip, &self.port])
         } else {
@@ -377,6 +393,7 @@ impl Render for Pairing {
         let status_color = if self.error { RED } else { SUB };
         let reveal = self.reveal;
         let mut root = div()
+            .on_key_down(accessibility::dialog_tab)
             .size_full()
             .bg(material::background(_window, cx))
             .font_family(ui_face())
@@ -406,7 +423,7 @@ impl Render for Pairing {
                 980,
                 cx,
                 |_, window, _| window.remove_window(),
-            ))
+            ).aria_label(L::t("send.close")))
             .child(
                 at(112., 54., 196., 196.)
                     .bg(rgb(0xffffff))

@@ -25,6 +25,7 @@ struct IwmFwImage {
   uint32_t api_ver = 0;
   uint32_t phy_config = 0;
   uint32_t paging_mem_size = 0;
+  uint32_t n_scan_channels = 40; /* N_SCAN_CHANNELS TLV (31); 52 on 9000-series */
 
   std::vector<IwmFwSect> regular;
   std::vector<IwmFwSect> init;

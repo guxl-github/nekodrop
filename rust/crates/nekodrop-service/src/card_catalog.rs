@@ -56,7 +56,7 @@ const BE201_ARL_SUBSYS_IDS: [&str; 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChipKind {
     Iwx,
-    /// Intel 9000-series (Wireless-AC 9560, 8086:A370): nekodrop-radio-iwm.exe (iwmradio/). On-demand only.
+    /// Intel 9000-series: nekodrop-radio-iwm.exe (iwmradio/). Concurrency depends on the card.
     Iwm,
     Rtl8852,
     /// RTL8821CE (10EC:C821, Jaguar2 C8821C, 1T1R) on the devourer 88xx PCIe plane.
@@ -147,14 +147,22 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
     };
-    /// Intel 9000-series (Wireless-AC 9560, 8086:A370): monitor and inject only (on-demand),
-    /// 8 KiB BAR0, no Wi-Fi 6 / HE80.
+    /// Intel 9000-series (Wireless-AC 9560, 8086:A370): AWDL listener plus a shared- or
+    /// separate-PHY station (`--sta-config`, concurrent Wi-Fi), 8 KiB BAR0, no Wi-Fi 6 / HE80.
+    /// STA + AWDL concurrent Wi-Fi is verified on the AC 9560 only.
     pub const IWM: Self = Self {
-        supports_concurrent_wifi: false,
+        supports_concurrent_wifi: true,
         supports_fast_send: false,
         supports_aggregate: false,
         min_bar_bytes: 0x2000,
         station_on_24ghz: true,
+    };
+    /// Intel 9000-series (Wireless-AC 9260, 8086:2526): same iwmradio backend, but
+    /// concurrent Wi-Fi + AWDL has not been validated on this card, so it stays
+    /// on-demand until tested.
+    pub const IWM_9260: Self = Self {
+        supports_concurrent_wifi: false,
+        ..Self::IWM
     };
     pub const RTL8852: Self = Self {
         supports_concurrent_wifi: false,
@@ -619,7 +627,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             Some("be200"),
         ),
         // Intel 9000-series CNVi (Wireless-AC 9560, 8086:A370, iwmradio/):
-        // experimental, AWDL monitor and inject only (on-demand), 8 KiB BAR0.
+        // experimental concurrent Wi-Fi and AWDL, 8 KiB BAR0.
         pcie(
             "8086",
             "A370",
@@ -637,7 +645,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "Intel",
             "Wireless-AC 9260 (9000, experimental)",
             ChipKind::Iwm,
-            AdapterCapabilities::IWM,
+            AdapterCapabilities::IWM_9260,
             INTEL_PROVIDERS,
             None,
         ),
@@ -1374,7 +1382,7 @@ mod tests {
     }
 
     #[test]
-    fn iwm_9560_is_an_active_on_demand_profile() {
+    fn iwm_9560_is_an_active_concurrent_profile() {
         let id = r"PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3";
         let p = match_active(id).expect("8086:A370 must be active");
         assert_eq!(p.hardware_id(), r"PCI\VEN_8086&DEV_A370");
@@ -1383,18 +1391,21 @@ mod tests {
         assert_eq!(p.bus, RadioBus::Pci);
         assert_eq!(p.chip, ChipKind::Iwm);
         assert_eq!(p.capabilities, AdapterCapabilities::IWM);
-        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert!(p.capabilities.supports_concurrent_wifi);
         assert_eq!(p.capabilities.min_bar_bytes, 0x2000);
-        assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
+        assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::Concurrent);
         assert!(is_vendor_provider_match(&p, "Intel"));
         assert!(!is_vendor_provider_match(&p, "winairdrop project"));
         assert!(match_active(r"pci\ven_8086&dev_a370").is_some());
         assert!(match_active(r"PCI\VEN_8086&DEV_A3700").is_none());
 
-        // The PCIe 9260 of the same generation takes the same path (#777).
+        // The PCIe 9260 of the same generation takes the same backend (#777), but
+        // concurrent Wi-Fi is only verified on the 9560, so the 9260 stays on-demand.
         let p = match_active(r"PCI\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\4&1").expect("8086:2526 must be active");
         assert_eq!(p.family_name, "Wireless-AC 9260 (9000, experimental)");
-        assert_eq!((p.chip, p.capabilities), (ChipKind::Iwm, AdapterCapabilities::IWM));
+        assert_eq!((p.chip, p.capabilities.clone()), (ChipKind::Iwm, AdapterCapabilities::IWM_9260));
+        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
         assert!(match_active(r"PCI\VEN_8086&DEV_25260").is_none());
     }
 

@@ -384,8 +384,6 @@ impl AirdropEngine {
         cmd.args(&spec.args)
             .current_dir(&spec.working_dir)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
         for (k, v) in &spec.env {
@@ -398,10 +396,8 @@ impl AirdropEngine {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd.spawn()?;
+        let (mut child, stdout, stderr) = crate::worker_output::spawn(cmd)?;
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
 
         let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
         let retiring = Arc::new(AtomicBool::new(false));
@@ -410,11 +406,11 @@ impl AirdropEngine {
         let (events_tx, events_rx) = mpsc::channel::<AirdropEvent>(256);
         let (logs_tx, logs_rx) = mpsc::channel::<String>(256);
 
-        let stdout_task = stdout.map(|out| {
+        let stdout_task = Some({
             let events_tx = events_tx.clone();
             let logs_tx = logs_tx.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(out).lines();
+                let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
@@ -438,10 +434,10 @@ impl AirdropEngine {
             })
         });
 
-        let stderr_task = stderr.map(|err| {
+        let stderr_task = Some({
             let logs_tx = logs_tx.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(err).lines();
+                let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     debug!(target: "airdrop_engine::stderr", "{line}");
                     let _ = logs_tx.send(line).await;

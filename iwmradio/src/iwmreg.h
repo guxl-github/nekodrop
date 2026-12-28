@@ -253,6 +253,8 @@ constexpr unsigned IWM_DEF_CMD_PAYLOAD_SIZE      = 320;
 constexpr uint8_t  IWM_DQA_CMD_QUEUE             = 0;
 constexpr uint8_t  IWM_DQA_AUX_QUEUE             = 1;
 constexpr uint8_t  IWM_DQA_INJECT_MONITOR_QUEUE  = 2;
+constexpr uint8_t  IWM_DQA_MIN_MGMT_QUEUE        = 5;
+constexpr uint8_t  IWM_DQA_NUM_MGMT_QUEUES       = 4;
 constexpr uint8_t  IWM_DQA_MIN_DATA_QUEUE        = 10;
 constexpr uint8_t  IWM_FIRST_AGG_TX_QUEUE        = IWM_DQA_MIN_DATA_QUEUE;
 constexpr uint8_t  IWM_CMD_QUEUE_LEGACY          = 9;
@@ -270,6 +272,7 @@ constexpr uint8_t  IWM_AUX_STA_ID                = 1;
 constexpr uint8_t  IWM_MONITOR_STA_ID            = 2;
 constexpr uint8_t  IWM_MAC_INDEX_AUX             = 4;
 constexpr uint8_t  IWM_MAX_TID_COUNT             = 8;
+constexpr uint8_t  IWM_TID_NON_QOS               = 0;
 
 /* ---- Firmware TLV & Paging Constants ---- */
 constexpr uint32_t IWM_CPU1_CPU2_SEPARATOR_SECTION = 0xFFFFCCCCu;
@@ -289,8 +292,13 @@ constexpr unsigned IWM_UCODE_TLV_API_WIFI_MCC_UPDATE    = 9;
 constexpr unsigned IWM_UCODE_TLV_API_WIDE_CMD_HDR       = 14;
 constexpr unsigned IWM_UCODE_TLV_API_STA_TYPE           = 30;
 constexpr unsigned IWM_UCODE_TLV_API_QUOTA_LOW_LATENCY  = 38;
+constexpr unsigned IWM_UCODE_TLV_API_ADAPTIVE_DWELL     = 32;
+constexpr unsigned IWM_UCODE_TLV_API_ADAPTIVE_DWELL_V2  = 42;
+constexpr unsigned IWM_UCODE_TLV_API_SCAN_EXT_CHAN_VER  = 58;
 
 constexpr unsigned IWM_UCODE_TLV_CAPA_LAR_SUPPORT       = 1;
+constexpr unsigned IWM_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT = 9;
+constexpr unsigned IWM_UCODE_TLV_CAPA_WFA_TPC_REP_IE_SUPPORT  = 10;
 constexpr unsigned IWM_UCODE_TLV_CAPA_DQA_SUPPORT       = 12;
 constexpr unsigned IWM_UCODE_TLV_CAPA_LAR_MULTI_MCC     = 29;
 constexpr unsigned IWM_UCODE_TLV_CAPA_SOC_LATENCY_SUPPORT = 37;
@@ -320,6 +328,13 @@ constexpr uint8_t IWM_LONG_GROUP             = 0x01;
 constexpr uint8_t IWM_SYSTEM_GROUP           = 0x02;
 constexpr uint8_t IWM_DATA_PATH_GROUP        = 0x05;
 
+/* UMAC scan commands & notifications (LONG_GROUP) */
+constexpr uint8_t IWM_SCAN_CFG_CMD                  = 0x0C;
+constexpr uint8_t IWM_SCAN_REQ_UMAC                 = 0x0D;
+constexpr uint8_t IWM_SCAN_ABORT_UMAC               = 0x0E;
+constexpr uint8_t IWM_SCAN_COMPLETE_UMAC            = 0x0F;
+constexpr uint8_t IWM_SCAN_ITERATION_COMPLETE_UMAC  = 0xB5;
+
 static inline uint32_t IWM_WIDE_ID(uint8_t grp, uint8_t op) { return (uint32_t(grp) << 8) | op; }
 static inline uint8_t  iwm_cmd_opcode(uint32_t id) { return static_cast<uint8_t>(id & 0xFFu); }
 static inline uint8_t  iwm_cmd_groupid(uint32_t id) { return static_cast<uint8_t>((id >> 8) & 0xFFu); }
@@ -328,12 +343,14 @@ constexpr uint8_t IWM_ALIVE                          = 0x01;
 constexpr uint8_t IWM_REPLY_ERROR                    = 0x02;
 constexpr uint8_t IWM_INIT_COMPLETE_NOTIF            = 0x04;
 constexpr uint8_t IWM_PHY_CONTEXT_CMD                = 0x08;
+constexpr uint8_t IWM_ADD_STA_KEY                    = 0x17;
 constexpr uint8_t IWM_ADD_STA                        = 0x18;
 constexpr uint8_t IWM_REMOVE_STA                     = 0x19;
 constexpr uint8_t IWM_TX_CMD                         = 0x1C;
 constexpr uint8_t IWM_SCD_QUEUE_CFG                  = 0x1D;
 constexpr uint8_t IWM_TXPATH_FLUSH                   = 0x1E;
 constexpr uint8_t IWM_MAC_CONTEXT_CMD                = 0x28;
+constexpr uint8_t IWM_TIME_EVENT_CMD                 = 0x29;
 constexpr uint8_t IWM_BINDING_CONTEXT_CMD            = 0x2B;
 constexpr uint8_t IWM_TIME_QUOTA_CMD                 = 0x2C;
 constexpr uint8_t IWM_LQ_CMD                         = 0x4E;
@@ -397,6 +414,18 @@ static inline uint32_t IWM_FW_CMD_ID_AND_COLOR(uint32_t id, uint32_t color) {
 
 constexpr uint32_t IWM_FW_MAC_TYPE_LISTENER          = 2;
 constexpr uint32_t IWM_TSF_ID_A                      = 0;
+constexpr uint32_t IWM_FW_MAC_TYPE_BSS_STA            = 5; /* managed/STA MAC context */
+constexpr uint32_t IWM_TSF_ID_B                      = 1;
+constexpr uint8_t  IWM_STA_KEY_FLG_CCM               = 2u << 0;
+constexpr uint16_t IWM_STA_KEY_FLG_WEP_KEY_MAP       = 1u << 3;
+constexpr unsigned IWM_STA_KEY_FLG_KEYID_POS         = 8;
+constexpr uint16_t IWM_STA_KEY_FLG_KEYID_MSK         = 3u << 8;
+constexpr uint16_t IWM_STA_KEY_MULTICAST             = 1u << 14;
+constexpr uint32_t IWM_TE_BSS_STA_AGGRESSIVE_ASSOC   = 0;
+constexpr uint16_t IWM_TE_V2_NOTIF_HOST_EVENT_START  = 1u << 0;
+constexpr uint16_t IWM_TE_V2_NOTIF_HOST_EVENT_END    = 1u << 1;
+constexpr uint16_t IWM_T2_V2_START_IMMEDIATELY       = 1u << 11;
+constexpr uint8_t  IWM_TE_V2_FRAG_NONE               = 0;
 constexpr uint32_t IWM_MAC_FLG_SHORT_SLOT            = 1u << 4;
 constexpr uint32_t IWM_MAC_QOS_FLG_UPDATE_EDCA       = 1u << 0;
 constexpr uint32_t IWM_MAC_QOS_FLG_TGN               = 1u << 1;
@@ -445,6 +474,7 @@ constexpr uint32_t IWM_STA_FLG_MAX_AGG_SIZE_64K      = 3u << 19;
 constexpr uint32_t IWM_STA_FLG_MAX_AGG_SIZE_1024K    = 7u << 19;
 constexpr uint32_t IWM_STA_FLG_MAX_AGG_SIZE_MSK      = 0xFu << 19;
 constexpr uint32_t IWM_STA_FLG_AGG_MPDU_DENS_MSK     = 7u << 23;
+constexpr uint32_t IWM_STA_FLG_AGG_MPDU_DENS_8US     = 6u << 23;
 constexpr uint32_t IWM_STA_FLG_FAT_EN_20MHZ          = 0u << 26;
 constexpr uint32_t IWM_STA_FLG_FAT_EN_40MHZ          = 1u << 26;
 constexpr uint32_t IWM_STA_FLG_FAT_EN_80MHZ          = 2u << 26;
@@ -495,6 +525,11 @@ constexpr unsigned IWM_LTR_VALID_STATES_NUM          = 4;
 /* RX MPDU flags */
 constexpr uint16_t IWM_RX_MPDU_RES_STATUS_CRC_OK     = 1u << 0;
 constexpr uint16_t IWM_RX_MPDU_RES_STATUS_OVERRUN_OK = 1u << 1;
+constexpr uint16_t IWM_RX_MPDU_RES_STATUS_MIC_OK     = 1u << 6;
+constexpr uint16_t IWM_RX_MPDU_RES_STATUS_SEC_ENC_MSK = 7u << 8;
+constexpr uint16_t IWM_RX_MPDU_RES_STATUS_SEC_CCM_ENC = 2u << 8;
+constexpr uint16_t IWM_RX_MPDU_RES_STATUS_DEC_DONE   = 1u << 11;
+constexpr uint8_t  IWM_TX_CMD_SEC_CCM                = 0x02;
 constexpr uint8_t  IWM_RX_MPDU_MFLG2_PAD             = 0x20;
 constexpr uint8_t  IWM_RX_MPDU_MFLG2_AMSDU           = 0x40;
 constexpr uint8_t  IWM_RX_MPDU_AMSDU_LAST_SUBFRAME   = 0x80;
@@ -1006,6 +1041,28 @@ struct iwm_bar_frame_release {
 };
 static_assert(sizeof(iwm_bar_frame_release) == 8);
 
+struct iwm_time_event_cmd {
+  uint32_t id_and_color;
+  uint32_t action;
+  uint32_t id;
+  uint32_t apply_time;
+  uint32_t max_delay;
+  uint32_t depends_on;
+  uint32_t interval;
+  uint32_t duration;
+  uint8_t repeat;
+  uint8_t max_frags;
+  uint16_t policy;
+};
+static_assert(sizeof(iwm_time_event_cmd) == 36);
+struct iwm_time_event_resp {
+  uint32_t status;
+  uint32_t id;
+  uint32_t unique_id;
+  uint32_t id_and_color;
+};
+static_assert(sizeof(iwm_time_event_resp) == 16);
+
 struct iwm_lq_cmd {
   uint8_t sta_id;
   uint8_t reduced_tpc;
@@ -1134,6 +1191,220 @@ struct iwm_umac_error_event_table {
   uint32_t cmd_header;
   uint32_t nic_isr_pref;
 };
+
+/* ---- UMAC scan wire structs (from if_iwmreg.h, 9000-series API) ---- */
+constexpr unsigned IWM_DEFAULT_SCAN_CHANNELS     = 40;
+constexpr unsigned IWM_PROBE_OPTION_MAX          = 20;
+constexpr unsigned IWM_SCAN_OFFLOAD_PROBE_REQ_SIZE = 512;
+constexpr uint32_t IWM_SCAN_PRIORITY_HIGH        = 2;
+
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_ACTIVATE        = 1u << 0;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_DEACTIVATE      = 1u << 1;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_FORBID_CHUB_REQS = 1u << 2;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_ALLOW_CHUB_REQS = 1u << 3;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_TX_CHAINS   = 1u << 8;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_RX_CHAINS   = 1u << 9;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_AUX_STA_ID  = 1u << 10;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_ALL_TIMES   = 1u << 11;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_EFFECTIVE_TIMES = 1u << 12;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_CHANNEL_FLAGS = 1u << 13;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_LEGACY_RATES = 1u << 14;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_MAC_ADDR    = 1u << 15;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_SET_FRAGMENTED  = 1u << 16;
+constexpr uint32_t IWM_SCAN_CONFIG_FLAG_CLEAR_FRAGMENTED = 1u << 17;
+constexpr uint32_t IWM_SCAN_CONFIG_N_CHANNELS(unsigned n) { return (n) << 26; }
+
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_1M  = 1u << 8;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_2M  = 1u << 9;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_5M  = 1u << 10;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_11M = 1u << 11;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_6M  = 1u << 0;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_9M  = 1u << 1;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_12M = 1u << 2;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_18M = 1u << 3;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_24M = 1u << 4;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_36M = 1u << 5;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_48M = 1u << 6;
+constexpr uint32_t IWM_SCAN_CONFIG_RATE_54M = 1u << 7;
+static inline uint32_t IWM_SCAN_CONFIG_SUPPORTED_RATE(uint32_t rate) { return rate << 16; }
+
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_PERIODIC        = 1u << 0;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_OVER_BT         = 1u << 1;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_PASS_ALL        = 1u << 2;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_PASSIVE         = 1u << 3;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_PRE_CONNECT     = 1u << 4;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_ITER_COMPLETE   = 1u << 5;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_MULTIPLE_SSID   = 1u << 6;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_FRAGMENTED      = 1u << 7;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_RRM_ENABLED     = 1u << 8;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_ADAPTIVE_DWELL  = 1u << 13;
+constexpr uint16_t IWM_UMAC_SCAN_GEN_FLAGS_EXTENDED_DWELL  = 1u << 10;
+constexpr uint8_t  IWM_UMAC_SCAN_GEN_FLAGS2_ALLOW_CHNL_REORDER = 1u << 1;
+
+struct iwm_scan_config {
+  uint32_t flags;
+  uint32_t tx_chains;
+  uint32_t rx_chains;
+  uint32_t legacy_rates;
+  uint32_t out_of_channel_time;
+  uint32_t suspend_time;
+  uint8_t dwell_active;
+  uint8_t dwell_passive;
+  uint8_t dwell_fragmented;
+  uint8_t dwell_extended;
+  uint8_t mac_addr[6];
+  uint8_t bcast_sta_id;
+  uint8_t channel_flags;
+  uint8_t channel_array[];
+};
+static_assert(sizeof(iwm_scan_config) == 36);
+
+struct iwm_scan_channel_cfg_umac {
+  uint32_t flags;
+  uint8_t channel_num;
+  uint8_t iter_count;
+  uint16_t iter_interval;
+};
+static_assert(sizeof(iwm_scan_channel_cfg_umac) == 8);
+
+struct iwm_scan_umac_schedule {
+  uint16_t interval;
+  uint8_t iter_count;
+  uint8_t reserved;
+};
+static_assert(sizeof(iwm_scan_umac_schedule) == 4);
+
+struct iwm_scan_probe_segment {
+  uint16_t offset;
+  uint16_t len;
+};
+static_assert(sizeof(iwm_scan_probe_segment) == 4);
+
+struct iwm_ssid_ie {
+  uint8_t id;
+  uint8_t len;
+  uint8_t ssid[32];
+};
+static_assert(sizeof(iwm_ssid_ie) == 34);
+
+struct iwm_scan_probe_req_v1 {
+  iwm_scan_probe_segment mac_header;
+  iwm_scan_probe_segment band_data[2];
+  iwm_scan_probe_segment common_data;
+  uint8_t buf[IWM_SCAN_OFFLOAD_PROBE_REQ_SIZE];
+};
+static_assert(sizeof(iwm_scan_probe_req_v1) == 528);
+
+struct iwm_scan_probe_req {
+  iwm_scan_probe_segment mac_header;
+  iwm_scan_probe_segment band_data[3];
+  iwm_scan_probe_segment common_data;
+  uint8_t buf[IWM_SCAN_OFFLOAD_PROBE_REQ_SIZE];
+};
+static_assert(sizeof(iwm_scan_probe_req) == 532);
+
+struct iwm_scan_req_umac_tail_v1 {
+  iwm_scan_umac_schedule schedule[2];
+  uint16_t delay;
+  uint16_t reserved;
+  iwm_scan_probe_req_v1 preq;
+  iwm_ssid_ie direct_scan[IWM_PROBE_OPTION_MAX];
+};
+static_assert(sizeof(iwm_scan_req_umac_tail_v1) == 1220);
+
+struct iwm_scan_req_umac_tail_v2 {
+  iwm_scan_umac_schedule schedule[2];
+  uint16_t delay;
+  uint16_t reserved;
+  iwm_scan_probe_req preq;
+  iwm_ssid_ie direct_scan[IWM_PROBE_OPTION_MAX];
+};
+static_assert(sizeof(iwm_scan_req_umac_tail_v2) == 1224);
+
+struct iwm_scan_umac_chan_param {
+  uint8_t flags;
+  uint8_t count;
+  uint16_t reserved;
+};
+static_assert(sizeof(iwm_scan_umac_chan_param) == 4);
+
+struct iwm_scan_req_umac_v1 {
+  uint32_t flags;
+  uint32_t uid;
+  uint32_t ooc_priority;
+  uint16_t general_flags;
+  uint8_t reserved;
+  uint8_t scan_start_mac_id;
+  uint8_t extended_dwell;
+  uint8_t active_dwell;
+  uint8_t passive_dwell;
+  uint8_t fragmented_dwell;
+  uint32_t max_out_time;
+  uint32_t suspend_time;
+  uint32_t scan_priority;
+  iwm_scan_umac_chan_param channel;
+};
+static_assert(sizeof(iwm_scan_req_umac_v1) == 36);
+
+struct iwm_scan_req_umac_v7 {
+  uint32_t flags;
+  uint32_t uid;
+  uint32_t ooc_priority;
+  uint16_t general_flags;
+  uint8_t reserved;
+  uint8_t scan_start_mac_id;
+  uint8_t active_dwell;
+  uint8_t passive_dwell;
+  uint8_t fragmented_dwell;
+  uint8_t adwell_default_n_aps;
+  uint8_t adwell_default_n_aps_social;
+  uint8_t reserved3;
+  uint16_t adwell_max_budget;
+  uint32_t max_out_time[2];
+  uint32_t suspend_time[2];
+  uint32_t scan_priority;
+  iwm_scan_umac_chan_param channel;
+};
+static_assert(sizeof(iwm_scan_req_umac_v7) == 48);
+
+struct iwm_scan_req_umac_v8 {
+  uint32_t flags;
+  uint32_t uid;
+  uint32_t ooc_priority;
+  uint16_t general_flags;
+  uint8_t reserved;
+  uint8_t scan_start_mac_id;
+  uint8_t active_dwell[2];
+  uint8_t reserved2;
+  uint8_t adwell_default_n_aps;
+  uint8_t adwell_default_n_aps_social;
+  uint8_t general_flags2;
+  uint16_t adwell_max_budget;
+  uint32_t max_out_time[2];
+  uint32_t suspend_time[2];
+  uint32_t scan_priority;
+  uint8_t passive_dwell[2];
+  uint8_t num_of_fragments[2];
+  iwm_scan_umac_chan_param channel;
+};
+static_assert(sizeof(iwm_scan_req_umac_v8) == 52);
+
+struct iwm_umac_scan_abort {
+  uint32_t uid;
+  uint32_t flags;
+};
+static_assert(sizeof(iwm_umac_scan_abort) == 8);
+
+struct iwm_umac_scan_complete {
+  uint32_t uid;
+  uint8_t last_schedule;
+  uint8_t last_iter;
+  uint8_t status;
+  uint8_t ebs_status;
+  uint32_t time_from_last_iter;
+  uint32_t reserved;
+};
+static_assert(sizeof(iwm_umac_scan_complete) == 16);
 
 #pragma pack(pop)
 

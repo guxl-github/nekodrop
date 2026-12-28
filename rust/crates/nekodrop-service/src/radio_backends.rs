@@ -196,6 +196,9 @@ pub struct ChipTraits {
     /// probes. RTL8851BU is on-demand-only, and its radio daemon keeps the
     /// previously advertised MAC until explicitly restarted.
     pub disable_awdl_black_hole_rotation: bool,
+    /// The radio sits on one channel, so Wi-Fi beside AirDrop only works while the
+    /// access point is on an AirDrop channel, and that channel is the one to start on.
+    pub station_on_awdl_channel: bool,
 }
 
 impl Default for ChipTraits {
@@ -213,6 +216,7 @@ impl Default for ChipTraits {
             single_stream: false,
             no_rx_ldpc: false,
             disable_awdl_black_hole_rotation: false,
+            station_on_awdl_channel: false,
         }
     }
 }
@@ -631,6 +635,10 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
             if let Some(c) = adapted.firmware_country() {
                 args.push("--country".to_string());
                 args.push(c.to_string());
+            }
+            if let Some(sta) = &adapted.sta_conf {
+                args.push("--sta-config".to_string());
+                args.push(sta.clone());
             }
         }
         ChipKind::Mt7902 | ChipKind::Mt7925 | ChipKind::Mt7927 | ChipKind::Mt792x => {

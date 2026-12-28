@@ -37,12 +37,16 @@ public:
   bool sta_associated(uint16_t aid, uint8_t dtim_period) override;
   void sta_join_update(const StaParams &p) override { _params = p; }
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) override;
+  bool sta_gcmp() const override { return true; }
+  bool sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t rsc) override;
+  bool sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite) override;
   bool sta_set_mfp(bool on) override {
     _mfp = on;
     return true;
   }
-  /* Broadcast management frames' integrity (BIP) is not checked on the host. */
-  bool sta_set_igtk(unsigned, const uint8_t *, uint64_t) override { return true; }
+  // WifiStation authenticates the MMIE before acting on raw group frames.
+  bool sta_host_bip() const override { return true; }
+  bool sta_set_igtk(unsigned, const uint8_t *, uint64_t) override { return false; }
   bool sta_rate_control() override { return _fw_sta; }
   /* Data at the firmware's rate once the AP has its STA record. */
   bool sta_tlc() const override { return _fw_sta; }
@@ -102,7 +106,7 @@ private:
     int8_t dbm = 0;
     uint8_t channel = 0;
     bool opened = false, group = false, drop = false;
-    unsigned replay = 0; /* TID (0-15), 16 = management, 17+ = group key */
+    ccmp::Replay::Stamp replay;
     uint64_t pn = 0;
   };
   struct Reorder {
@@ -127,7 +131,7 @@ private:
   uint16_t _aid = 0;
   ccmp::Key _ptk, _gtk[4];
   uint64_t _tx_pn = 0;
-  uint64_t _rx_pn[17] = {}, _rx_group_pn[4] = {};
+  ccmp::Replay _replay;
   uint16_t _tx_seq = 0, _qos_seq = 0;
   int32_t _last_rx_seq[2] = {-1, -1};
   std::deque<Held> _held;

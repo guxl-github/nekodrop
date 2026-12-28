@@ -17,12 +17,13 @@ fn bss(v: &Value) -> Option<WifiAp> {
         Some(String::from_utf8_lossy(&hex::decode(v["ssid_hex"].as_str()?).ok()?).into_owned())
     })?;
     let bssid = v["bssid"].as_str().filter(|v| !v.is_empty())?;
+    let method = crate::wlan::wapi_method(v["security"].as_str().unwrap_or(""), &ssid, bssid);
     Some(WifiAp::new(
         ssid,
         bssid,
         v["channel"].as_i64()?.try_into().ok()?,
         v["dbm"].as_i64()?.try_into().ok()?,
-        v["security"].as_str().unwrap_or(""),
+        method,
     ))
 }
 fn event(text: &str) -> Value {
@@ -324,7 +325,8 @@ impl SupervisorInner {
             self.stop();
             return;
         }
-        if self.effective_pin() == 0 {
+        let on_wifi_channel = self.traits().station_on_awdl_channel && self.rt.station;
+        if self.effective_pin() == 0 && !on_wifi_channel {
             let passive = self.traits().passive_channel_fallback
                 && self.rt.passive.is_some_and(|t| age(now, t) >= seconds(30))
                 && self.channel > 14

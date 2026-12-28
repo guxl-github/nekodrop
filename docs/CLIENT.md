@@ -47,7 +47,7 @@ cargo build --manifest-path rust/Cargo.toml --workspace --bins --locked
 
 | 模式 | 行为 | 代价 |
 |---|---|---|
-| **同时**（默认，支持时） | 用户态驱动同时开两个 MAC 上下文：一个 BSS_STA 连你的路由器，一个 LISTENER 做 AWDL，固件分时切换信道（与 ForbiddenItlwm 的 coex 模式相同）。Windows 看到的网络是一个 TAP 以太网适配器，DHCP/ARP 由系统自己完成 | 只支持 WPA2-PSK / 开放网络；WPA3、企业网退回“按需” |
+| **同时**（默认，支持时） | 用户态驱动同时开两个 MAC 上下文：一个 BSS_STA 连你的路由器，一个 LISTENER 做 AWDL，固件分时切换信道（与 ForbiddenItlwm 的 coex 模式相同）。Windows 看到的网络是一个 TAP 以太网适配器，DHCP/ARP 由系统自己完成 | [支持的网络和认证方式](wiki/Modes-Concurrent-vs-On-Demand.md)；企业网先在 Windows 中连接 |
 | 按需 | 平时网卡在 Intel 驱动下正常上网；手机打开 AirDrop 时（蓝牙广播）或你点“发送”时，服务接管网卡，传完自动还回 | 传输期间断网几十秒 |
 | 关闭 | 已联网的 MT7925 保留 station TAP，只停 awdld。其他情况下将网卡交给 Windows | — |
 

@@ -113,6 +113,25 @@ fn exclusive(id: Uuid) -> Option<INetwork> {
         first[0].is_none().then_some(network)
     }
 }
+/// Read Windows' existing captive-portal observation for this TAP only.
+/// Do not fetch or pass an access point's redirect URL to a privileged process.
+pub fn captive_portal(id: Uuid) -> bool {
+    use windows::{core::Interface, Win32::System::{Com::StructuredStorage::IPropertyBag, Variant::VARIANT}};
+    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+        return false;
+    }
+    let _com = Apartment;
+    let Some(network) = exclusive(id) else { return false };
+    let Ok(bag) = network.cast::<IPropertyBag>() else { return false };
+    [NA_InternetConnectivityV4, NA_InternetConnectivityV6].into_iter().any(|name| {
+        let mut value = VARIANT::default();
+        // SAFETY: the bag and its output variant stay on this COM apartment.
+        unsafe { bag.Read(name, &mut value, None::<&IErrorLog>) }.is_ok()
+            && u32::try_from(&value).is_ok_and(|bits|
+                bits & NLM_INTERNET_CONNECTIVITY_WEBHIJACK.0 as u32 != 0)
+    })
+}
+
 pub fn profile(id: Uuid, desired: Option<bool>) -> Category {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return Category::Unavailable;

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <span>
 #include <string>
@@ -25,13 +26,20 @@
 #include "awdl_policy.h"
 #include "awdl_schedule.h"
 #include "iwm.h"
+#include "wifi_sta.h"
 #include "pipe_server.h"
+#include "wifi_scan_policy.h"
 #include "plat.h"
 #include "radio_link.h"
 
 namespace {
 
 std::atomic<bool> g_stop{false};
+
+/* "scan"/"scan-bg" lines from the service: handed to the device thread. */
+std::mutex g_scan_mu;
+bool g_scan_wanted = false;
+std::vector<uint8_t> g_scan_ssid;
 
 BOOL WINAPI ctrl_handler(DWORD) {
   g_stop.store(true);
@@ -68,6 +76,27 @@ void read_service_stdin() {
         g_stop.store(true);
         return;
       }
+      if (line.rfind("scan", 0) == 0) {
+        /* "scan", "scan-bg" or "scan <SSID in hex>" (directed scan for hidden networks) */
+        std::vector<uint8_t> ssid;
+        if (line.size() > 4 && line[4] == ' ') {
+          const auto hexv = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+          };
+          for (size_t i = 5; i + 1 < line.size() && ssid.size() < 32; i += 2) {
+            const int hi = hexv(line[i]), lo = hexv(line[i + 1]);
+            if (hi < 0 || lo < 0) break;
+            ssid.push_back(static_cast<uint8_t>((hi << 4) | lo));
+          }
+        }
+        std::lock_guard<std::mutex> lk(g_scan_mu);
+        g_scan_ssid = std::move(ssid);
+        g_scan_wanted = true;
+        continue;
+      }
     }
   }
   if (!pending.empty() && pending.back() == '\r') pending.pop_back();
@@ -77,6 +106,55 @@ void read_service_stdin() {
 void log_line(const std::string &s) {
   std::printf("radio: %s\n", s.c_str());
   std::fflush(stdout);
+}
+
+/* Networks heard in beacons and probe responses, for the client's Wi-Fi list. */
+struct BssSeen {
+  std::string ssid;
+  uint8_t channel = 0;
+  int8_t dbm = -127;
+  std::string security; /* open, wep, wpa2-psk, wpa3-sae, wpa2/3-psk, owe, 802.1x */
+  uint64_t seen_ms = 0;
+};
+
+std::string bss_security(const uint8_t *ies, size_t len, uint16_t capability) {
+  bool psk = false, sae = false, dot1x = false, rsn = false, owe = false;
+  for (size_t i = 0; i + 2 <= len;) {
+    const uint8_t id = ies[i], n = ies[i + 1];
+    if (i + 2 + n > len) break;
+    if (id == 68)
+      return sta_wapi::offers_cert(ies + i, 2 + n)
+          ? (sta_wapi::offers_psk(ies + i, 2 + n) ? "wapi-mixed" : "wapi-cert")
+          : (sta_wapi::offers_psk(ies + i, 2 + n) ? "wapi-psk" : "wapi-unsupported");
+    if (id == 48 && n >= 8) {
+      rsn = true;
+      const uint8_t *r = ies + i + 2;
+      size_t o = 2 + 4;
+      const unsigned pc = r[o] | r[o + 1] << 8;
+      o += 2 + 4u * pc;
+      if (o + 2 <= n) {
+        const unsigned ac = r[o] | r[o + 1] << 8;
+        o += 2;
+        for (unsigned k = 0; k < ac && o + 4 <= n; k++, o += 4) {
+          if (r[o] != 0x00 || r[o + 1] != 0x0f || r[o + 2] != 0xac) continue;
+          if (r[o + 3] == 2 || r[o + 3] == 6) psk = true;
+          else if (r[o + 3] == 8) sae = true;
+          else if (r[o + 3] == 18) owe = true;
+          else if (r[o + 3] == 1 || r[o + 3] == 5 || r[o + 3] == 12) dot1x = true;
+        }
+      }
+    }
+    i += 2 + n;
+  }
+  if (rsn) {
+    if (psk && sae) return "wpa2/3-psk";
+    if (sae) return "wpa3-sae";
+    if (psk) return "wpa2-psk";
+    if (dot1x) return "802.1x";
+    if (owe) return "owe";
+    return "rsn";
+  }
+  return (capability & 0x0010) ? "wep" : "open";
 }
 
 std::filesystem::path exe_dir() {
@@ -285,6 +363,7 @@ int main(int argc, char **argv) {
   int width_5g = 80;
   std::string country;
   std::string fw_dir;
+  std::string sta_config_path;
   uint32_t bt_coex = IWM_BT_COEX_NW; /* Balanced network coex (enabled_modules=0, matches iwx; avoids starving BT/AirPods) */
   TxRateMode tx_rate_mode = TxRateMode::Ht2ss;
   uint16_t edca_txop_us = 3008; /* 3 ms BE TXOP burst (matches ForbiddenItlwm-iwm 9560 tuning; --txop 0 disables) */
@@ -302,6 +381,8 @@ int main(int argc, char **argv) {
       for (char &c : country) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
     } else if (a == "--fw-dir" && i + 1 < argc) {
       fw_dir = argv[++i];
+    } else if (a == "--sta-config" && i + 1 < argc) {
+      sta_config_path = argv[++i];
     } else if (a == "--bt-coex" && i + 1 < argc) {
       bt_coex = static_cast<uint32_t>(std::atoi(argv[++i]));
       if (bt_coex > 3) bt_coex = IWM_BT_COEX_WIFI;
@@ -341,9 +422,13 @@ int main(int argc, char **argv) {
   opt.verbose = false;
 
   IwmDevice dev([](const std::string &s) { log_line(s); }, opt);
+  std::unique_ptr<WifiStation> sta;
+  std::thread sta_tap_thread;
 
   auto shutdown = [&](bool failed) {
     g_stop.store(true);
+    if (sta_tap_thread.joinable()) sta_tap_thread.join();
+    if (sta) sta->stop();
     if (stdin_thread.joinable()) stdin_thread.join();
     dev.stop();
     if (hires) timeEndPeriod(1);
@@ -365,13 +450,79 @@ int main(int argc, char **argv) {
   std::array<uint8_t, 6> own_mac = dev.hw_mac();
   own_mac[0] = (own_mac[0] | 0x02u) & ~0x01u;
 
-  if (!dev.start_monitor(static_cast<uint8_t>(init_ch), static_cast<unsigned>(width), own_mac.data())) {
+  const bool sta_first_mode = std::getenv("NEKODROP_STA_FIRST") != nullptr;
+  if (sta_first_mode) {
+    if (!dev.prepare_sta_first(static_cast<uint8_t>(init_ch), static_cast<unsigned>(width))) {
+      log_line("firmware/DMA error: prepare_sta_first failed");
+      return shutdown(true);
+    }
+  } else if (!dev.start_monitor(static_cast<uint8_t>(init_ch), static_cast<unsigned>(width), own_mac.data())) {
     log_line("firmware/DMA error: start_monitor failed");
     return shutdown(true);
   }
   if (g_stop.load()) return shutdown(false);
 
   auto stopping = []() -> bool { return g_stop.load(); };
+  std::unique_ptr<StaDeviceOf<IwmDevice>> sta_dev;
+  std::vector<uint8_t> sta_clear;
+  std::mutex sta_tap_mu;
+  std::deque<std::pair<std::vector<uint8_t>, uint64_t>> sta_tap_q;
+  WifiStation::State published_sta_state = WifiStation::State::Idle;
+  if (!sta_config_path.empty()) {
+    StaConfig sc;
+    std::string serr;
+    if (!sc.load(sta_config_path, serr)) {
+      log_line("station: " + serr);
+    } else {
+      sta_dev = std::make_unique<StaDeviceOf<IwmDevice>>(dev);
+      sta = std::make_unique<WifiStation>(*sta_dev, [](const std::string &line) { log_line(line); });
+      if (!sta->start(sc, serr)) {
+        log_line("station: " + serr);
+        log_line("event: wifi failed");
+        sta.reset();
+        sta_dev.reset();
+      } else {
+        published_sta_state = sta->state();
+        log_line("station: config loaded, waiting for beacon");
+        if (std::getenv("NEKODROP_STA_IMMEDIATE_AUTH")) {
+          const StaParams &sp = dev.sta_params();
+          uint8_t auth[32]{};
+          auth[0] = 0xB0;
+          std::memcpy(auth + 4, sp.bssid, 6);
+          std::memcpy(auth + 10, sp.addr, 6);
+          std::memcpy(auth + 16, sp.bssid, 6);
+          auth[26] = 1; /* PoC-style 32-byte AUTH, sent before any beacon is processed */
+          TxRate r{};
+          const int rc = dev.sta_transmit(auth, sizeof(auth), r, false);
+          log_line("station: IMMEDIATE-AUTH (32B pre-beacon) submit rc=" + std::to_string(rc));
+        }
+        sta_tap_thread = std::thread([&]() {
+          std::vector<uint8_t> eth;
+          eth.reserve(2048);
+          while (!stopping()) {
+            if (!sta->tap().read(eth, 200)) { Sleep(20); continue; }
+            if (eth.empty()) continue;
+            bool queued = false;
+            {
+              std::lock_guard lk(sta_tap_mu);
+              if (sta_tap_q.size() < 4096) {
+                sta_tap_q.emplace_back(eth, now_us());
+                queued = true;
+              }
+            }
+            if (queued) {
+              eth.clear();
+              eth.reserve(2048);
+            } else {
+              /* Queue full: drop this frame and yield instead of spinning
+               * while the consumer drains the backlog. */
+              Sleep(10);
+            }
+          }
+        });
+      }
+    }
+  }
   PipeServer pipe(RADIO_LINK_PIPE_NAME, stopping, 1u << 19);
   if (!pipe.valid()) {
     log_line("cannot create named pipe " RADIO_LINK_PIPE_NAME);
@@ -502,13 +653,26 @@ int main(int argc, char **argv) {
   bool failed = false;
 
   uint64_t rx_total = 0, rx_awdl = 0, rx_fwd = 0, tx_sent = 0;
+  /* Main-loop time accounting, printed with the 10 s stats line. */
+  uint64_t prof_loops = 0, prof_poll_us = 0, prof_sta_us = 0, prof_wait_us = 0;
+  uint64_t tapq_sum_us = 0, tapq_max_us = 0, tapq_frames = 0;
+  uint64_t last_busy_us = now_us();
   uint64_t tx_boot_base = 0;
   uint64_t tx_hold_until_us = 0;
   unsigned recoveries = 0;
   auto last_recovery = std::chrono::steady_clock::now();
   auto last_stat = std::chrono::steady_clock::now();
 
+  /* Wi-Fi list: firmware UMAC scan driven by the service's "scan" stdin lines. */
+  std::map<std::string, BssSeen> bss_seen;
+  bool scan_started = false;
+  uint64_t scan_started_ms = 0;
+
   while (!stopping()) {
+    const uint64_t prof_t0 = now_us();
+    const uint64_t prof_tx_prev = tx_sent;
+    const uint64_t prof_stx_prev = dev.sta_tx_submitted();
+    prof_loops++;
     local_q.clear();
     {
       std::lock_guard lk(pipe_mu);
@@ -639,6 +803,61 @@ int main(int argc, char **argv) {
     const int n = dev.poll([&](const IwmRxFrame &f) {
       rx_total++;
       if (f.len < 24) return;
+      /* Beacons / probe responses heard on any channel (including the firmware
+       * scan's off-channel dwells) feed the Wi-Fi list the service asks for. */
+      if (f.len >= 36 && (f.data[0] == 0x80 || f.data[0] == 0x50)) {
+        char key[18];
+        std::snprintf(key, sizeof(key), "%02x:%02x:%02x:%02x:%02x:%02x", f.data[16], f.data[17],
+                      f.data[18], f.data[19], f.data[20], f.data[21]);
+        if (!bss_seen.count(key) && bss_seen.size() >= 256) {
+          auto oldest = bss_seen.begin();
+          for (auto it = bss_seen.begin(); it != bss_seen.end(); ++it)
+            if (it->second.seen_ms < oldest->second.seen_ms) oldest = it;
+          bss_seen.erase(oldest);
+        }
+        BssSeen &b = bss_seen[key];
+        const uint8_t *ies = f.data + 36;
+        const size_t ies_len = f.len - 36;
+        uint8_t ch = f.channel;
+        for (size_t i = 0; i + 2 <= ies_len;) {
+          const uint8_t id = ies[i], n = ies[i + 1];
+          if (i + 2 + n > ies_len) break;
+          if (id == 0) wifi_scan::note_ssid(b.ssid, ies + i + 2, n);
+          else if ((id == 3 || id == 61) && n >= 1 && ies[i + 2]) ch = ies[i + 2];
+          i += 2 + n;
+        }
+        b.channel = ch;
+        b.dbm = f.rssi_dbm;
+        b.security = bss_security(ies, ies_len, static_cast<uint16_t>(f.data[34] | (f.data[35] << 8)));
+        b.seen_ms = GetTickCount64();
+      }
+      if (sta) {
+        RxFrame rf{};
+        rf.data = f.data;
+        rf.len = f.len;
+        rf.channel = f.channel;
+        rf.dbm = f.rssi_dbm;
+        rf.rate_n_flags = f.rate_n_flags;
+        rf.status = f.status;
+        rf.tsf = f.tsf;
+        /* 9560 firmware decrypts CCMP and strips the MIC (iwlwifi mvm/rxmq.c:
+         * RX_FLAG_DECRYPTED | RX_FLAG_MIC_STRIPPED): the frame ends at the
+         * IP payload itself (DHCP OFFER: IP total length 328 = 336 - LLC 8),
+         * so WifiStation must not cut 8 more bytes. */
+        rf.mic_stripped = true;
+        if (sta->owns(rf)) {
+          // Only authenticated firmware CCM or host-opened frames get
+          // DEC_DONE + MIC_OK, never an unknown firmware cipher.
+          const bool prot = (f.data[1] & 0x40) != 0;
+          if (prot && !dev.sta_open_protected(rf, sta_clear)) {
+            // Raw WPI and WEP frames are opened inside WifiStation.
+            rf.status &= ~(kStaRxDecDone | kStaRxMicOk);
+            dev.note_sta_rx_dec_error();
+          } else if (prot) dev.note_sta_rx_decrypted();
+          sta->on_frame(rf);
+          return;
+        }
+      }
       /* Drop own transmitted frames */
       if (std::memcmp(f.data + 10, own_mac.data(), 6) == 0) return;
 
@@ -733,6 +952,57 @@ int main(int argc, char **argv) {
       }
     });
 
+    prof_poll_us += now_us() - prof_t0;
+    const uint64_t prof_sta_t0 = now_us();
+    dev.sta_service();
+    if (sta) {
+      {
+        std::deque<std::pair<std::vector<uint8_t>, uint64_t>> local;
+        {
+          std::lock_guard lk(sta_tap_mu);
+          local.swap(sta_tap_q);
+        }
+        if (!local.empty()) {
+          const uint64_t tnow = now_us();
+          for (auto &e : local) {
+            const uint64_t age = tnow - e.second;
+            tapq_sum_us += age;
+            if (age > tapq_max_us) tapq_max_us = age;
+            tapq_frames++;
+          }
+          sta->begin_tx_batch();
+          for (auto &e : local)
+            if (e.first.size() >= 14) sta->on_ethernet(e.first.data(), e.first.size());
+          sta->flush_tx();
+        }
+      }
+      sta->tick(now_us());
+      if (sta->state() != published_sta_state) {
+        published_sta_state = sta->state();
+        if (published_sta_state == WifiStation::State::Failed && !sta->unsupported().empty())
+          log_line("event: wifi-unsupported " + sta->unsupported());
+        log_line(std::string("event: wifi ") + sta->state_name());
+      }
+      std::vector<uint8_t> ans;
+      while (sta->take_addba(ans)) {
+        TxRate r{};
+        const bool prot = ans.size() > 1 && (ans[1] & 0x40) != 0;
+        if (dev.sta_transmit(ans.data(), ans.size(), r, prot) < 0) {
+          sta->requeue_addba(std::move(ans));
+          break;
+        }
+      }
+    }
+    prof_sta_us += now_us() - prof_sta_t0;
+    /* CSR_INT is not read in the hot path (see IwmDevice::poll_once); check
+     * fatal interrupt bits once per 100 ms instead. */
+    {
+      static uint64_t intr_check_us = 0;
+      if (now_us() - intr_check_us >= 100000ull) {
+        intr_check_us = now_us();
+        dev.poll_intr_now();
+      }
+    }
     if (n < 0 || !dev.healthy()) {
       const auto err_tp = std::chrono::steady_clock::now();
       if (std::chrono::duration_cast<std::chrono::seconds>(err_tp - last_recovery).count() >= 15) {
@@ -764,6 +1034,9 @@ int main(int argc, char **argv) {
           }
           tx_boot_base = dev.tx_acked_count() + dev.tx_failed_count();
           tx_hold_until_us = now_us() + 150000;
+          scan_started = false;
+          scan_started_ms = 0;
+          if (sta) sta->rejoin("firmware recovery");
           continue;
         }
         log_line("firmware/DMA error: recovery failed: " + rec_err);
@@ -774,6 +1047,57 @@ int main(int argc, char **argv) {
       break;
     }
     if (any_rx) pipe.flush_send();
+    dev.sta_service();
+
+    /* Firmware UMAC scan: answer the service's "scan" with bss + scan-done lines.
+     * Runs outside dev.poll() because the scan commands are synchronous. */
+    {
+      const uint64_t t_ms = GetTickCount64();
+      if (scan_started) {
+        const bool notified = dev.take_scan_complete();
+        const bool running = dev.scan_running();
+        const bool timed_out = t_ms - scan_started_ms > 15000;
+        if (notified || (!running && t_ms - scan_started_ms > 300) || timed_out) {
+          if (timed_out && running) dev.scan_abort();
+          scan_started = false;
+          unsigned n = 0;
+          for (const auto &[bssid, b] : bss_seen) {
+            if (t_ms - b.seen_ms > 120000 || b.ssid.empty()) continue;
+            std::string hex;
+            char h[3];
+            for (unsigned char c : b.ssid) {
+              std::snprintf(h, sizeof(h), "%02x", c);
+              hex += h;
+            }
+            log_line("event: bss " + bssid + " " + std::to_string(b.channel) + " " +
+                     std::to_string(int(b.dbm)) + " " + b.security + " " + hex);
+            n++;
+          }
+          log_line("event: scan-done " + std::to_string(n));
+        }
+      }
+      if (!scan_started) {
+        bool want = false;
+        std::vector<uint8_t> want_ssid;
+        {
+          std::lock_guard<std::mutex> lk(g_scan_mu);
+          if (g_scan_wanted) {
+            want = true;
+            want_ssid = std::move(g_scan_ssid);
+            g_scan_wanted = false;
+          }
+        }
+        if (want) {
+          if (dev.umac_scan(want_ssid.data(), want_ssid.size())) {
+            scan_started = true;
+            scan_started_ms = GetTickCount64();
+            log_line("event: scan-started");
+          } else {
+            log_line("event: scan-done 0");
+          }
+        }
+      }
+    }
 
     /* Process queued RX Block Ack ADDBA / DELBA actions OUTSIDE dev.poll() so
      * synchronous firmware commands (ADD_STA, MAC_CONTEXT_CMD) never re-enter poll_once(). */
@@ -822,7 +1146,7 @@ int main(int argc, char **argv) {
           }
           log_line("Block Ack: retired idle RX session(s) after 60 s");
         }
-        if (!dev.has_rx_ba() && agg.step != TxAggState::Agreed && !dev.promiscuous()) {
+        if (!dev.has_rx_ba() && agg.step != TxAggState::Agreed && !dev.promiscuous() && !sta) {
           dev.set_promiscuous(true);
         }
       }
@@ -987,16 +1311,91 @@ int main(int argc, char **argv) {
                     static_cast<unsigned long long>(as.acked),
                     static_cast<unsigned long long>(as.singles),
                     as.last_rate);
+      char stbuf[512];
+      stbuf[0] = 0;
+      if (sta) {
+        const auto &xs = sta->rx_stats();
+        std::snprintf(stbuf, sizeof(stbuf),
+                      " st_data=%llu st_unic=%llu st_undec=%llu st_notllc=%llu st_tapfail=%llu"
+                      " st_rxpkt=%llu st_dec=%llu st_decerr=%llu st_txok=%llu st_txfail=%llu"
+                      " st_rate=0x%08X st_rw=%u st_rmcs=%u st_urate=0x%08X st_dbm=%d"
+                      " st_ul=%llu st_uh=%llu st_uv=%llu",
+                      static_cast<unsigned long long>(xs.data), static_cast<unsigned long long>(xs.unicast),
+                      static_cast<unsigned long long>(xs.undecrypted), static_cast<unsigned long long>(xs.not_llc),
+                      static_cast<unsigned long long>(xs.tap_failed), static_cast<unsigned long long>(sta->rx_packets()),
+                      static_cast<unsigned long long>(dev.sta_rx_decrypted()),
+                      static_cast<unsigned long long>(dev.sta_rx_dec_errors()),
+                      static_cast<unsigned long long>(dev.sta_tx_acked()),
+                      static_cast<unsigned long long>(dev.sta_tx_failed()),
+                      xs.last_rate, unsigned(xs.last_rate_width), unsigned(xs.last_rate_mcs),
+                      xs.last_unicast_rate, int(xs.last_dbm),
+                      static_cast<unsigned long long>(xs.uni_legacy),
+                      static_cast<unsigned long long>(xs.uni_ht),
+                      static_cast<unsigned long long>(xs.uni_vht));
+      }
+      if (sta) {
+        uint64_t rn = 0, rus = 0, wn = 0, wus = 0;
+        dev.io_stats(rn, rus, wn, wus);
+        static uint64_t last_rn = 0, last_rus = 0, last_wn = 0, last_wus = 0;
+        {
+          static uint64_t last_rb = 0;
+          const uint64_t rb = dev.rb_processed();
+          log_line("rb: n=" + std::to_string(rb - last_rb));
+          last_rb = rb;
+          log_line("tapq: n=" + std::to_string(tapq_frames) +
+                   " avg_us=" + std::to_string(tapq_frames ? tapq_sum_us / tapq_frames : 0) +
+                   " max_us=" + std::to_string(tapq_max_us));
+          tapq_sum_us = tapq_max_us = tapq_frames = 0;
+        }
+        log_line("prof: loops=" + std::to_string(prof_loops) +
+                 " poll_ms=" + std::to_string(prof_poll_us / 1000) +
+                 " sta_ms=" + std::to_string(prof_sta_us / 1000) +
+                 " wait_ms=" + std::to_string(prof_wait_us / 1000) +
+                 " io_rd=" + std::to_string(rn - last_rn) + "/" +
+                 std::to_string((rus - last_rus) / 1000) + "ms" +
+                 " io_wr=" + std::to_string(wn - last_wn) + "/" +
+                 std::to_string((wus - last_wus) / 1000) + "ms");
+        last_rn = rn; last_rus = rus; last_wn = wn; last_wus = wus;
+        prof_loops = prof_poll_us = prof_sta_us = prof_wait_us = 0;
+      }
+      if (sta) {
+        const auto tw = sta->tap().write_stats();
+        static uint64_t tw_w_prev = 0, tw_t_prev = 0;
+        const uint64_t dw = tw.writes - tw_w_prev, dt = tw.total_us - tw_t_prev;
+        tw_w_prev = tw.writes;
+        tw_t_prev = tw.total_us;
+        log_line("tap: writes=" + std::to_string(dw) + " avg_us=" + std::to_string(dw ? dt / dw : 0) +
+                 " max_us=" + std::to_string(tw.max_us) + " qmax=" + std::to_string(tw.queued_max) +
+                 " drops=" + std::to_string(tw.drops) + " failed=" + std::to_string(tw.failed));
+      }
       log_line("stats ch=" + std::to_string(active_ch) + " rx=" + std::to_string(rx_total) +
                " awdl=" + std::to_string(rx_awdl) + " fwd=" + std::to_string(rx_fwd) +
                " tx=" + std::to_string(tx_sent) + " ack=" + std::to_string(dev.tx_acked_count()) +
-               " fail=" + std::to_string(dev.tx_failed_count()) + rbuf);
+               " fail=" + std::to_string(dev.tx_failed_count()) + rbuf + stbuf);
+      if (sta)
+        log_line("sagg: sub=" + std::to_string(dev.sta_agg_submitted()) +
+               " txresp=" + std::to_string(dev.sta_agg_txresp()) +
+               " ba=" + std::to_string(dev.sta_agg_notifs()) +
+               " txed=" + std::to_string(dev.sta_agg_txed()) +
+               " acked=" + std::to_string(dev.sta_agg_acked()) +
+               " q=" + std::to_string(dev.sta_tx_agg_queued()) +
+               " on=" + std::string(dev.sta_tx_agg_ready() ? "1" : "0"));
     }
 
-    if (n == 0 && tx_q.empty()) delay_us(200);
+    if (n > 0 || tx_sent != prof_tx_prev || dev.sta_tx_submitted() != prof_stx_prev) last_busy_us = now_us();
+    if (n == 0 && tx_q.empty()) {
+      const uint64_t w0 = now_us();
+      /* Spin briefly while traffic is flowing; once idle for 20 ms block in
+       * Sleep(1) (timeBeginPeriod(1) is active) instead of burning a core. */
+      if (w0 - last_busy_us < 1000) delay_us(200);
+      else Sleep(1);
+      prof_wait_us += now_us() - w0;
+    }
   }
 
   g_stop.store(true);
   if (reader.joinable()) reader.join();
+  if (sta_tap_thread.joinable()) sta_tap_thread.join();
+  if (sta) sta->stop();
   return shutdown(failed);
 }

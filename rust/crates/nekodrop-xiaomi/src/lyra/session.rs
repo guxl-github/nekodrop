@@ -3,6 +3,74 @@ use super::*;
 const NET: &str = "00150323";
 const SHARE: &str = "com.miui.mishare.connectivity:miLyraShareTransfer";
 
+fn advertises_share(device: &NetworkDevice) -> bool {
+    device.services.iter().any(|service| {
+        service.app() == "com.miui.mishare.connectivity" && service.name() == "miLyraShare"
+    })
+}
+
+// Only the idle receiver drives this timer. Never start another reader or
+// cancel the frame dispatcher while it is answering a heartbeat.
+struct ServicePoll<'a> {
+    report: &'a (dyn Fn(bool) + Sync),
+    awaiting_pin: Option<Arc<auth::ReceiverIdentity>>,
+    next: tokio::time::Instant,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl<'a> ServicePoll<'a> {
+    const PERIOD: Duration = Duration::from_secs(5);
+    const LIMIT: Duration = Duration::from_secs(15);
+
+    fn new(report: &'a (dyn Fn(bool) + Sync)) -> Self {
+        Self {
+            report,
+            awaiting_pin: None,
+            next: tokio::time::Instant::now() + Self::PERIOD,
+            deadline: None,
+        }
+    }
+
+    async fn receive(&mut self, session: &mut Session) -> Result<Vec<u8>> {
+        // Only race the cancellation-safe packet receive, not a heartbeat
+        // reply or an incoming offer already being processed by the dispatcher.
+        if let Some(identity) = &self.awaiting_pin {
+            tokio::select! {
+                biased;
+                result = identity.wait_for_pin() => result?,
+                packet = timeout(Duration::from_secs(150), session.primary.recv()) => return packet?,
+            }
+            self.awaiting_pin = None;
+            // Keep the original first deadline: an older idle session polls
+            // immediately on promotion rather than waiting another period.
+        }
+        loop {
+            let due = self.deadline.unwrap_or(self.next);
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(due) => {}
+                packet = session.primary.recv() => return packet,
+            }
+            ensure(self.deadline.is_none(), "LAN service query timed out")?;
+            let now = tokio::time::Instant::now();
+            self.next = now + Self::PERIOD;
+            self.deadline = Some(now + Self::LIMIT);
+            timeout(Self::LIMIT, session.sync_services()).await??;
+        }
+    }
+
+    fn reply(&mut self, reply: &NetworkingReplyBody) {
+        if self.deadline.is_none() || reply.status() != 0 {
+            return;
+        }
+        // Missing/empty lists aren't an explicit withdrawal.
+        if let Some(device) = reply.device.as_ref().filter(|d| !d.services.is_empty()) {
+            self.deadline = None;
+            (self.report)(advertises_share(device));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Channel {
     local: u32,
@@ -117,6 +185,17 @@ impl Session {
         rx: bool,
     ) -> Result<Self> {
         let primary = Link::connect(ip, peer).await?;
+        Self::connect_over(primary, account, ip, peer, name, rx).await
+    }
+
+    async fn connect_over(
+        primary: Link,
+        account: Account,
+        ip: Ipv4Addr,
+        peer: SocketAddrV4,
+        name: &str,
+        rx: bool,
+    ) -> Result<Self> {
         let nonce = rand::random::<[u8; 32]>().to_vec();
         let cred = msg!(DeviceCredential,signature:account.sign(&nonce),nonce:nonce,certificate:account.cert.clone());
         let mut device = msg!(NetworkDevice,name:name.into(),market_name:name.into(),device_type:account.kind,full_id:account.full.as_bytes().to_vec(),account_id:sha(&account.uid).into_bytes(),supported_medium:384,short_id:account.short().into(),lan_ip:ip.to_string().into_bytes(),lan_port:primary.port as u32,group:msg!(DeviceGroupOuter,version:1,group:msg!(DeviceGroupInner,kind:3,credential:cred)));
@@ -144,7 +223,7 @@ impl Session {
             std::str::from_utf8(other.short_id().get(..8).ok_or("short device id")?)?.into();
         s.peer_type = other.device_type();
         s.network = s.join(NET, 1).await?;
-        s.net_send(4,s.network.remote as u8,msg!(NetworkingEnvelope,kind:1,sync:msg!(NetworkingSyncBody,version:1,device:s.device.clone()))).await?;
+        s.sync_services().await?;
         let (_, reply) = s.next(4).await?;
         let reply = NetworkingReplyBody::decode(&reply[..])?;
         ensure(reply.status() == 0, "networking refused")?;
@@ -163,6 +242,15 @@ impl Session {
         )
         .await
     }
+    async fn sync_services(&self) -> Result<()> {
+        let sync = msg!(NetworkingSyncBody,version:1,device:self.device.clone());
+        self.net_send(
+            4,
+            self.network.remote as u8,
+            msg!(NetworkingEnvelope,kind:1,sync:sync),
+        )
+        .await
+    }
     async fn net_send(&self, k: u8, slot: u8, msg: NetworkingEnvelope) -> Result<()> {
         let mut b = vec![slot];
         if k == 5 {
@@ -175,15 +263,19 @@ impl Session {
     }
     // Keep servicing the physical heartbeat and networking requests during file I/O.
     async fn next(&mut self, want: u8) -> Result<(u8, Vec<u8>)> {
-        self.next_with_port(want, None).await
+        self.next_with_port(want, None, None).await
     }
     async fn next_with_port(
         &mut self,
         want: u8,
         mut inbound: Option<&mut Channel>,
+        mut poll: Option<&mut ServicePoll<'_>>,
     ) -> Result<(u8, Vec<u8>)> {
         loop {
-            let p = timeout(Duration::from_secs(150), self.primary.recv()).await??;
+            let p = match poll.as_deref_mut() {
+                Some(timer) => timer.receive(self).await?,
+                None => timeout(Duration::from_secs(150), self.primary.recv()).await??,
+            };
             ensure(
                 p.len() >= 4
                     && p[1] & 15 >= 4
@@ -215,6 +307,10 @@ impl Session {
                             self.net_send(kind,b[0],msg!(NetworkingEnvelope,kind:2,reply:msg!(NetworkingReplyBody,status:0,version:sync.version(),device:self.device.clone()))).await?;
                         } else if want == 4 && env.kind() == 2 {
                             return Ok((4, env.reply.ok_or("no reply")?.encode_to_vec()));
+                        } else if let (Some(timer), Some(reply)) =
+                            (poll.as_deref_mut(), env.reply.as_ref())
+                        {
+                            timer.reply(reply);
                         }
                         continue;
                     }
@@ -235,8 +331,12 @@ impl Session {
     pub async fn maintain(&mut self) -> Result<()> {
         self.next(0).await.map(|_| ())
     }
-    async fn frame(&mut self, inbound: Option<&mut Channel>) -> Result<LogicalFrameMsg> {
-        let (_, b) = self.next_with_port(2, inbound).await?;
+    async fn frame(
+        &mut self,
+        inbound: Option<&mut Channel>,
+        poll: Option<&mut ServicePoll<'_>>,
+    ) -> Result<LogicalFrameMsg> {
+        let (_, b) = self.next_with_port(2, inbound, poll).await?;
         Ok(LogicalOuter::decode(&b[..])?
             .envelope
             .and_then(|e| e.frame)
@@ -244,7 +344,7 @@ impl Session {
     }
     async fn read(&mut self, c: &mut Channel, server: bool) -> Result<LogicalInner> {
         loop {
-            let f = self.frame(server.then_some(&mut *c)).await?;
+            let f = self.frame(server.then_some(&mut *c), None).await?;
             if f.full() != c.full {
                 continue;
             }
@@ -308,9 +408,11 @@ impl Session {
             .await?;
         Ok(c)
     }
-    async fn accept_channel(&mut self) -> Result<Channel> {
+    async fn accept_channel(&mut self, report: &(dyn Fn(bool) + Sync)) -> Result<Channel> {
+        let mut poll = ServicePoll::new(report);
+        poll.awaiting_pin = Some(self.account.receiver.clone().ok_or("missing receiver identity")?);
         let (c, service) = loop {
-            let f = self.frame(None).await?;
+            let f = self.frame(None, Some(&mut poll)).await?;
             if f.encrypted() {
                 continue;
             }
@@ -393,8 +495,11 @@ impl Session {
             Link::connect(self.ip, SocketAddrV4::new(self.peer, r.port().try_into()?)).await?;
         express::Media::client(link, key, r.sdk_id()).await
     }
-    pub async fn inbound(&mut self) -> Result<express::Media> {
-        let mut c = self.accept_channel().await?;
+    pub async fn inbound(
+        &mut self,
+        report: &(dyn Fn(bool) + Sync),
+    ) -> Result<express::Media> {
+        let mut c = self.accept_channel(report).await?;
         let request = self.port_request(&mut c).await?;
         self.media((c, request)).await
     }
@@ -537,3 +642,8 @@ fn sdk_control_skips_unencrypted_frames() {
     c.remember_port(128, &sealed(2));
     assert_eq!(c.early_port, Some(vec![8, 1]));
 }
+
+#[cfg(windows)]
+pub(super) mod ble;
+#[cfg(all(test, windows))]
+mod ble_test;

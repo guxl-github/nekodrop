@@ -150,6 +150,9 @@ pub struct KnownNetworkEntry {
     pub ssid: String,
     pub passphrase: Option<String>,
     pub psk_hex: Option<String>,
+    // Older clients must never read a WAPI secret as a WPA passphrase.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wapi_key: Option<String>,
     pub open: bool,
     pub auto_connect: bool,
     pub hidden: bool,
@@ -162,7 +165,17 @@ pub struct KnownNetworkEntry {
 }
 impl KnownNetworkEntry {
     pub fn has_key(&self) -> bool {
-        self.open || self.passphrase.is_some() || self.psk_hex.is_some()
+        self.open || self.passphrase.is_some() || self.psk_hex.is_some() || self.wapi_key.is_some()
+    }
+    pub fn is_wapi(&self) -> bool {
+        self.wapi_key.is_some()
+    }
+    pub fn credentials(&self) -> (Option<&str>, Option<&str>) {
+        match self.wapi_key.as_deref() {
+            Some(key) if key.len() == 64 => (None, Some(key)),
+            Some(key) => (Some(key), None),
+            None => (self.passphrase.as_deref(), self.psk_hex.as_deref()),
+        }
     }
 }
 type Protector = fn(&[u8], bool) -> io::Result<Vec<u8>>;
@@ -268,13 +281,33 @@ impl KnownNetworks {
         used: bool,
         hidden: Option<bool>,
     ) {
+        self.remember_family(s, pass, psk, open, auto, used, hidden, false)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn remember_family(
+        &mut self, s: &str, pass: Option<String>, psk: Option<String>, open: bool,
+        auto: Option<bool>, used: bool, hidden: Option<bool>, wapi: bool,
+    ) {
         let e = self.entry(s);
         if pass.is_some() || psk.is_some() || open {
-            if e.open != open || e.passphrase != pass || e.psk_hex != psk {
+            if e.is_wapi() != wapi {
+                e.last_success_ms = 0;
+                e.last_manual_success_ms = 0;
+                e.auto_connect = false;
                 e.category.revoke_private();
             }
-            e.passphrase = pass;
-            e.psk_hex = psk;
+            if e.open != open || e.credentials() != (pass.as_deref(), psk.as_deref()) {
+                e.category.revoke_private();
+            }
+            if wapi {
+                e.wapi_key = pass.or(psk);
+                e.passphrase = None;
+                e.psk_hex = None;
+            } else {
+                e.wapi_key = None;
+                e.passphrase = pass;
+                e.psk_hex = psk;
+            }
             e.open = open
         }
         if let Some(v) = auto {
@@ -315,11 +348,13 @@ impl KnownNetworks {
     }
     pub fn selection_profile(&self, s: &str) -> Option<WifiProfile> {
         let e = self.find(s)?;
+        let (pass, psk) = e.credentials();
         Some(WifiProfile {
+            wapi: e.is_wapi(),
             open: e.open,
             auto_connect: e.auto_connect,
-            has_passphrase: e.passphrase.is_some(),
-            has_psk: e.psk_hex.is_some(),
+            has_passphrase: pass.is_some(),
+            has_psk: psk.is_some(),
             last_success: e.last_success_ms,
             last_manual_success: e.last_manual_success_ms,
         })
@@ -381,4 +416,16 @@ pub fn selftest() {
     assert_eq!(k.all()[0].last_success_ms, t + 1);
     assert!(k.forget("A"));
     assert!(!k.forget("A"));
+    let example = "b".repeat(8);
+    k.remember_family("B", Some(example.clone()), None, false, Some(true), true, None, true);
+    let mut k = KnownNetworks::load(&d.0, dpapi);
+    let b = k.find("B").unwrap();
+    assert!(b.is_wapi() && b.has_key() && b.passphrase.is_none() && b.psk_hex.is_none());
+    assert_eq!(b.credentials(), (Some(example.as_str()), None));
+    assert_eq!(b.last_success_ms, 0);
+    assert!(k.selection_profile("B").unwrap().wapi);
+    k.remember("B", Some("wpa-password".into()), None, false, None, true, None);
+    let b = k.find("B").unwrap();
+    assert!(!b.is_wapi() && !b.auto_connect);
+    assert_eq!(b.credentials(), (Some("wpa-password"), None));
 }

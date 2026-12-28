@@ -21,7 +21,6 @@ const Level kLevels[] = {
 constexpr unsigned kLevelCount = sizeof(kLevels) / sizeof(kLevels[0]);
 constexpr size_t kHeldMax = 4096;
 constexpr auto kReorderWait = std::chrono::milliseconds(20);
-constexpr unsigned kReplayNone = 99, kReplayGroup = 17;
 
 uint16_t seq_of(const uint8_t *f) { return static_cast<uint16_t>((f[22] | (f[23] << 8)) >> 4); }
 uint16_t seq_after(uint16_t a, uint16_t b) { return static_cast<uint16_t>((a - b) & 0xfff); }
@@ -39,8 +38,7 @@ bool MtkStation::sta_join(const StaParams &p) {
   _ptk.clear();
   for (auto &k : _gtk) k.clear();
   _tx_pn = 0;
-  std::memset(_rx_pn, 0, sizeof(_rx_pn));
-  std::memset(_rx_group_pn, 0, sizeof(_rx_group_pn));
+  _replay = {};
   _last_rx_seq[0] = _last_rx_seq[1] = -1;
   _held.clear();
   for (auto &q : _reorder) q = Reorder{};
@@ -77,14 +75,22 @@ bool MtkStation::sta_associated(uint16_t aid, uint8_t) {
 }
 
 bool MtkStation::sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) {
-  if (group) {
-    const unsigned id = key_index & 3;
-    _rx_group_pn[id] = 0;
-    return _gtk[id].set(key);
-  }
+  return sta_set_rsn_key(group, key_index, key, sta_rsn::Pairwise::Ccmp128);
+}
+
+bool MtkStation::sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t rsc) {
+  if (id > 3 || rsc >= (1ULL << 48) || !_gtk[id].set(key, suite)) return false;
+  _replay.install(true, id, rsc);
+  return true;
+}
+
+bool MtkStation::sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite) {
+  if (!sta_rsn::tk_len(suite) || key_index > 3) return false;
+  if (group) return sta_set_group_key(key_index, key, suite, 0);
+  if (key_index || !_ptk.set(key, suite)) return false;
   _tx_pn = 0;
-  std::memset(_rx_pn, 0, sizeof(_rx_pn));
-  return _ptk.set(key);
+  _replay.install(false, 0, 0);
+  return true;
 }
 
 bool MtkStation::sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window) {
@@ -305,7 +311,8 @@ void MtkStation::receive(const mtk::RxFrame &in) {
   const size_t h = ccmp::header_len(f, in.len);
   if (!h) return;
   const bool qos = data && (f[0] & 0x80);
-  const unsigned tid = qos ? f[h - 2] & 0x0f : 0;
+  const unsigned qc = qos ? f[(f[1] & 3) == 3 ? 30 : 24] : 0;
+  const unsigned tid = qc & 15;
   const bool ba = qos && !group && tid < 8 && _reorder[tid].on;
   if (f[1] & 0x08) _stats.rx_retry++;
   if (!group && !ba) {
@@ -321,11 +328,10 @@ void MtkStation::receive(const mtk::RxFrame &in) {
   r.dbm = in.dbm;
   r.channel = in.channel;
   r.group = group;
-  r.replay = kReplayNone;
   if (!(f[1] & 0x40)) {
     r.frame.assign(f, f + in.len);
   } else {
-    if (in.len < h + ccmp::kHeaderLen + ccmp::kMicLen) return;
+    if (in.len < h + 4) return; // WEP and WPI are passed through without an AES key
     const unsigned key_id = f[h + 3] >> 6;
     const ccmp::Key &key = group ? _gtk[key_id] : _ptk;
     if (!key.valid()) {
@@ -334,16 +340,18 @@ void MtkStation::receive(const mtk::RxFrame &in) {
       _ready.push_back(std::move(r));
       return;
     }
+    if ((!group && key_id) || f[h + 2] || (f[h + 3] & 0x3f) != 0x20) return;
+    r.replay = _replay.stamp(group, key_id, data, tid);
     if (!key.open(f, in.len, r.frame)) {
       _stats.rx_bad_mic++;
       if (_stats.rx_bad_mic <= 5) {
         char b[160];
         std::snprintf(b, sizeof(b),
                       "station: bad MIC: %zu bytes, fc %02x %02x, QoS %02x, seq %u%s, key %u, PN %llu (last %llu)%s",
-                      in.len, f[0], f[1], qos ? f[h - 2] : 0, seq_of(f),
+                      in.len, f[0], f[1], qc, seq_of(f),
                       (f[1] & 0x08) ? " (retry)" : "", key_id,
                       static_cast<unsigned long long>(ccmp::packet_number(f + h)),
-                      static_cast<unsigned long long>(_rx_pn[tid & 0x0f]),
+                      static_cast<unsigned long long>(_replay.last(r.replay)),
                       ba ? ", under Block Ack" : "");
         _log(b);
       }
@@ -355,7 +363,6 @@ void MtkStation::receive(const mtk::RxFrame &in) {
     }
     r.opened = true;
     r.pn = ccmp::packet_number(f + h);
-    r.replay = group ? kReplayGroup + key_id : (!data ? 16 : tid);
   }
   if (ba) reorder(tid, seq_of(f), std::move(r));
   else deliver(std::move(r));
@@ -364,13 +371,10 @@ void MtkStation::receive(const mtk::RxFrame &in) {
 void MtkStation::deliver(Rx &&r) {
   if (r.drop) return;
   if (r.opened) {
-    uint64_t *last = r.replay >= kReplayGroup ? &_rx_group_pn[(r.replay - kReplayGroup) & 3]
-                                              : &_rx_pn[r.replay];
-    if (r.pn <= *last) {
+    if (!_replay.accept(r.replay, r.pn)) {
       _stats.rx_replay++;
       return;
     }
-    *last = r.pn;
     _stats.rx_opened++;
   }
   _ready.push_back(std::move(r));
@@ -445,6 +449,8 @@ void MtkStation::tick() {
 }
 
 bool MtkStation::take(RxFrame &out) {
+  while (!_ready.empty() && _ready.front().opened && !_replay.current(_ready.front().replay))
+    _ready.pop_front();
   if (_ready.empty()) return false;
   Rx &r = _ready.front();
   _out.swap(r.frame);

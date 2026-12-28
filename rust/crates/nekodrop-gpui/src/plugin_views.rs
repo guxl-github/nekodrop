@@ -14,6 +14,7 @@ fn command(plugin: &str, source: &str, action: &Value, peer: Option<&str>) -> Va
 pub(super) struct BarTip(pub(super) String);
 impl Render for BarTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::LABEL_INDEX.with(|n| n.set(0));
         // Tooltips are painted after GPUI clears the parent text style.
         div()
             .font_family(ui_face())
@@ -238,6 +239,7 @@ impl Prompt {
 }
 impl Render for Prompt {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::LABEL_INDEX.with(|n| n.set(0));
         let v = &self.data;
         let has_input = v["input"].is_object();
         // A module's dialog is third-party by definition: the reference stamps the
@@ -255,6 +257,7 @@ impl Render for Prompt {
             .size_full()
             .bg(material::background(w, cx))
             .font_family(ui_face())
+            .id("plugin-prompt").role(Role::Dialog).aria_label(string(v,"title").to_owned())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 // Escape closes without an answer. Enter is the default button, which
@@ -262,8 +265,10 @@ impl Render for Prompt {
                 // (`IsDefault = main && dialog.Input is not null`) and only after the
                 // row has armed.
                 match e.keystroke.key.as_str() {
+                    "tab" if e.keystroke.modifiers.shift => w.focus_prev(cx),
+                    "tab" => w.focus_next(cx),
                     "escape" => s.answer(-1, w, cx),
-                    "enter" if s.armed && s.data["input"].is_object() => {
+                    "enter" if s.armed && s.data["input"].is_object() && s.input.read(cx).focus.as_ref().is_some_and(|f|f.is_focused(w)) => {
                         let index = s.primary();
                         s.answer(index, w, cx)
                     }
@@ -285,7 +290,7 @@ impl Render for Prompt {
                 1,
                 cx,
                 |s, w, cx| s.answer(-1, w, cx),
-            ))
+            ).aria_label(L::t("set.cancel")))
             .child(at(0., 39., 440., 1.).bg(rgb(EDGE)))
             .child(strong(txt(
                 18.,
@@ -305,7 +310,7 @@ impl Render for Prompt {
                             .text_size(px(13.))
                             .line_height(px(19.))
                             .text_color(rgb(SUB))
-                            .child(string(v, "message").to_owned()),
+                            .child(gpui::text!(string(v, "message").to_owned())),
                     ),
             );
         if has_input {
@@ -321,7 +326,7 @@ impl Render for Prompt {
                 .child(at(18., 210., 404., 34.).child(self.input.clone()));
         }
         d = d
-            .child(click(
+            .child(accessibility::toggle(click(
                 at(18., 254., 404., 30.)
                     .child(pages::toggle(0., 5., self.block,!motion::enabled()))
                     .child(txt(
@@ -335,7 +340,7 @@ impl Render for Prompt {
                 2,
                 cx,
                 |s, _, _| s.block = !s.block,
-            ))
+            ), L::t("plugin.dialogBlock"), self.block))
             .child(
                 at(0., 294., 440., 56.)
                     .bg(rgb(CARD))
@@ -414,14 +419,14 @@ pub(super) fn sync_prompt(
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 let input =
-                    input::Edit::make(cx, string(&data["input"], "value").to_owned(), false);
+                    input::Edit::named(cx, string(&data["input"], "value").to_owned(), false,string(&data["input"],"label").to_owned());
                 if data["input"].is_object() {
                     input.update(cx, |v, _| {
                         v.limit = data["input"]["maxLength"].as_u64().map(|v| v as usize)
                     });
-                    input.read(cx).focus.as_ref().unwrap().focus(win);
+                    input.read(cx).focus.as_ref().unwrap().clone().focus(win,cx);
                 } else {
-                    focus.focus(win)
+                    focus.focus(win,cx)
                 }
                 cx.spawn(async move |weak, cx| {
                     // The button row arms 600 ms after the dialog opens, so a
@@ -456,7 +461,8 @@ pub(super) fn sync_prompt(
             })
         },
     );
-    if open.is_err() {
-        live.send(Action::PluginAnswer(cancel));
-    }
+    let live = live.clone();
+    cx.spawn(async move |_| {
+        if open.await.is_err() { live.send(Action::PluginAnswer(cancel)); }
+    }).detach();
 }
