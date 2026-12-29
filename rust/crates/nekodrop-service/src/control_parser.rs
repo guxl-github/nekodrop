@@ -42,6 +42,12 @@ pub enum RadioControlEvent {
     },
 }
 
+/// These faults require a successful recovery probe before changing driver ownership.
+/// An I/O or cleanup failure does not by itself prove that PCIe is physically offline.
+pub fn requires_card_recovery(kind: &str) -> bool {
+    matches!(kind, "off_bus" | "register_io" | "shutdown_cleanup")
+}
+
 pub fn normalize_radio_line(line: &str) -> &str {
     let text = match line.find("radio: ") {
         Some(idx) => &line[idx + 7..],
@@ -231,6 +237,23 @@ pub(crate) const FRAGMENTED_DMA: &str =
     "DMA memory is fragmented. Restart Windows and try again.";
 
 fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
+    if text.contains("register proxy I/O failed") {
+        events.push(RadioControlEvent::Fault {
+            kind: "register_io".into(),
+            detail: text.to_string(),
+        });
+        return;
+    }
+    if text.contains("could not clear emergency close operations")
+        || text.contains("could not register emergency close operations")
+        || text.contains("shutdown: DMA stop could not be verified")
+    {
+        events.push(RadioControlEvent::Fault {
+            kind: "shutdown_cleanup".into(),
+            detail: text.to_string(),
+        });
+        return;
+    }
     // #625: a missing large block alone is not fatal: the driver can use
     // individual pages. Match only the terminal allocation failure.
     if text.contains("PcieTransport: could not get ")
@@ -351,6 +374,21 @@ fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mtk_io_and_cleanup_faults_require_recovery_without_claiming_off_bus() {
+        for (line, expected) in [
+            ("bring-up failed: register proxy I/O failed (Windows error 31)", "register_io"),
+            ("shutdown: could not clear emergency close operations (Windows error 31)", "shutdown_cleanup"),
+            ("shutdown: DMA stop could not be verified", "shutdown_cleanup"),
+            ("bring-up failed: could not register emergency close operations (Windows error 31)", "shutdown_cleanup"),
+        ] {
+            let events = parse_radio_line(line);
+            assert!(matches!(events.as_slice(), [RadioControlEvent::Fault { kind, .. }] if kind == expected && requires_card_recovery(kind)));
+        }
+        assert!(!requires_card_recovery("bringup_failed"));
+        assert!(parse_radio_line("card check: PCIe_PM=0xffffffff LPCTL=0xffffffff WFSYS_RST=0xffffffff proxy_error=31").is_empty());
+    }
 
     #[test]
     fn parses_npp_radio_v1_json_events() {

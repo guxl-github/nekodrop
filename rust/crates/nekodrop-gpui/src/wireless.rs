@@ -181,6 +181,17 @@ fn connected_ssid(v: &Value) -> Option<&str> {
 fn portal_url(v: &Value) -> String {
     v["portalUrl"].as_str().unwrap_or_default().trim().to_owned()
 }
+// NVDA reads the focused control, not the visually adjacent SSID. Keep the
+// full name first for rapid Tab navigation, even if the visible text is clipped.
+fn network_action(ssid: &str, action: &str) -> String {
+    let label = L::t(action);
+    if ssid.trim().is_empty() {
+        format!("{} · {label}", L::t("wifi.ssid"))
+    } else {
+        format!("{ssid} · {label}")
+    }
+}
+
 fn security(sec: &str) -> String {
     match sec {
         "open" => L::t("wifi.sec.open"),
@@ -219,6 +230,10 @@ impl Form {
         if let Some(f) = &self.fields {
             f[0].update(cx, |v, cx| {
                 v.reset(String::new());
+                v.spoken = name.as_deref().map_or_else(
+                    || L::t("wifi.password"),
+                    |ssid| network_action(ssid, "wifi.password"),
+                );
                 cx.notify()
             });
         }
@@ -623,7 +638,7 @@ impl Ui {
                 934,
                 cx,
                 |s, _, _| s.dispatch(Action::Service(json!({"do":"wifi-disconnect"}))),
-            ))
+            ).aria_label(network_action(ssid, "wifi.disconnect")))
         }
 fn localize_wifi_error(raw: &str) -> String {
     let Some(reason) = raw.strip_prefix("unsupported-network:") else {
@@ -717,7 +732,7 @@ fn localize_wifi_error(raw: &str) -> String {
                         936,
                         cx,
                         |s, _, cx| s.submit_wifi(true, cx),
-                    )),
+                    ).aria_label(L::t("wifi.hidden"))),
             );
             y += 125.;
         }
@@ -763,6 +778,17 @@ fn localize_wifi_error(raw: &str) -> String {
                 && n["connected"] != true;
             let open = matches!(sec, "open" | "owe");
             let saved = n["saved"] == true;
+            let mut summary = if name.trim().is_empty() {
+                L::t("wifi.hidden")
+            } else {
+                name.clone()
+            };
+            if n["connected"] == true {
+                summary.push_str(&format!(" · {}", L::t("wifi.connected")));
+            } else if saved {
+                summary.push_str(&format!(" · {}", L::t("wifi.savedTag")));
+            }
+            summary.push_str(&format!(" · {}", security(sec)));
             let mut row = panel(
                 16.,
                 y,
@@ -774,6 +800,9 @@ fn localize_wifi_error(raw: &str) -> String {
             .child(icon(20., 28., bars, 15., SUB))
             .child(
                 at(37., 9., 400., 22.)
+                    .id(("wifi-network", i))
+                    .role(Role::Group)
+                    .aria_label(format!("{summary} · {dbm} dBm"))
                     .flex()
                     .items_center()
                     .gap(px(5.))
@@ -806,6 +835,8 @@ fn localize_wifi_error(raw: &str) -> String {
             if n["connected"] == true {
                 row = row.child(strong(txt(460., 29., 49., L::t("wifi.connected"), 12., TEAL)))
             } else {
+                // Keep UIA Invoke: aria_expanded would replace it with ExpandCollapse.
+                let target = name.clone();
                 row = row.child(click(
                     button(454., 13., 54., 30., L::t("wifi.connect"), false),
                     10000 + i,
@@ -816,19 +847,19 @@ fn localize_wifi_error(raw: &str) -> String {
                             s.wlan.error = message.to_owned();
                             cx.notify();
                         } else if saved || open || enterprise || cert {
-                            let mut cmd = join(&name, "", None, false);
+                            let mut cmd = join(&target, "", None, false);
                             cmd["wapi"] = json!(wapi);
                             cmd["wapiCert"] = json!(cert);
                             cmd["enterprise"] = json!(enterprise);
                             s.dispatch(Action::Service(cmd))
                         } else {
                             let next =
-                                (!expanded).then(|| name.clone());
+                                (!expanded).then(|| target.clone());
                             s.wlan.expand(next, cx);
                             s.wlan.expanded_wapi = Some(wapi);
                         }
                     },
-                ));
+                ).aria_label(network_action(&summary, "wifi.connect")));
                 if expanded {
                     row = row
                         .child(
@@ -845,13 +876,13 @@ fn localize_wifi_error(raw: &str) -> String {
                             16000 + i,
                             cx,
                             |s, _, cx| s.submit_wifi(false, cx),
-                        ))
+                        ).aria_label(network_action(&name, "wifi.connect")))
                         .child(accessibility::toggle(click(
                             pages::toggle(12., 99., self.wlan.auto,self.still),
                             18000 + i,
                             cx,
                             |s, _, _| s.wlan.auto = !s.wlan.auto,
-                        ), L::t("wifi.autoConnect"), self.wlan.auto))
+                        ), network_action(&name, "wifi.autoConnect"), self.wlan.auto))
                         .child(txt(57., 109., 150., L::t("wifi.autoConnect"), 12., SUB));
                 }
             }
@@ -874,6 +905,7 @@ fn localize_wifi_error(raw: &str) -> String {
                 let target = name.clone();
                 let connect = name.clone();
                 let current = connected && ssid == name;
+                let forget_label = network_action(&name, "wifi.forget");
                 rows.push(
                     panel(
                         16.,
@@ -905,7 +937,7 @@ fn localize_wifi_error(raw: &str) -> String {
                                 json!({"do":"wifi-auto","ssid":target,"on":!auto}),
                             ))
                         },
-                    ), L::t("wifi.autoConnect"), auto))
+                    ), network_action(&name, "wifi.autoConnect"), auto))
                     .child(if current {
                         strong(txt(423., 22., 56., L::t("wifi.connected"), 11., TEAL))
                     } else {
@@ -916,7 +948,7 @@ fn localize_wifi_error(raw: &str) -> String {
                             move |s, _, _| {
                                 s.dispatch(Action::Service(join(&connect, "", None, true)))
                             },
-                        ))
+                        ).aria_label(network_action(&name, "wifi.connect")))
                     })
                     .child(click(
                         txt(480., 22., 37., L::t("wifi.forget"), 11., RED),
@@ -932,7 +964,7 @@ fn localize_wifi_error(raw: &str) -> String {
                                 move |s, _| s.dispatch(action),
                             )
                         },
-                    )),
+                    ).aria_label(forget_label)),
                 );
                 y += 56.;
             }
@@ -959,6 +991,14 @@ mod tests {
         assert!(timeout(Duration::from_millis(20), &mut opening).await.is_err());
         let _second = ServerOptions::new().create(&name).unwrap();
         timeout(Duration::from_secs(2), opening).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn network_controls_keep_full_ssid_and_localized_action() {
+        let ssid = "圖書館 · East 5 GHz {0} 📶";
+        for key in ["wifi.connect", "wifi.password", "wifi.autoConnect", "wifi.forget", "wifi.disconnect"] {
+            assert!(super::network_action(ssid, key).starts_with(&format!("{ssid} · ")));
+        }
     }
 
     #[test]

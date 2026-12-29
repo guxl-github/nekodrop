@@ -416,6 +416,8 @@
   "set.folder": "บันทึกไฟล์ที่ได้รับไปที่",
   "set.accentHint": "ปุ่ม สวิตช์ และเรดาร์",
   "set.startup": "เปิดเมื่อลงชื่อเข้าใช้ Windows",
+  "set.quitOnHomeClose": "ออกจากแอปเมื่อปิดแผงหลัก",
+  "set.quitOnHomeCloseHint": "ปุ่มปิดและ Alt+F4 จะหยุดการแชร์ในเบื้องหลังและขัดจังหวะการถ่ายโอน คลิกนอกแผงเพื่อซ่อนแผง",
   "set.hotkey": "คีย์ลัดทั่วทั้งระบบ",
   "set.hotkeyRecordTip": "คลิกแล้วกดปุ่มชุดใหม่ (ร่วมกับ Ctrl, Alt, Shift หรือ Win; กด Esc เพื่อยกเลิก)",
   "set.hotkeyPress": "กดปุ่มที่ต้องการ…",

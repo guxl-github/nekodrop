@@ -113,6 +113,39 @@ async fn drop_uncommitted() {
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
 }
 #[test]
+fn long_shortcut_preserves_url_and_collision_suffix() {
+    let d = temp();
+    let path = "a".repeat(239);
+    let first = format!("https://example.org/{path}?id=1");
+    let second = format!("https://example.org/{path}?id=2");
+    let a = store_link(&first, d.path()).unwrap();
+    let b = store_link(&second, d.path()).unwrap();
+    assert!(a.starts_with("example.org-") && a.ends_with(".url"));
+    assert_eq!(b, numbered(&a, 1));
+    assert!(numbered(&a, MAX_NAME_ATTEMPTS - 1).encode_utf16().count() <= MAX_NAME_UNITS);
+    for (name, url) in [(a, first), (b, second)] {
+        assert_eq!(
+            fs::read_to_string(d.path().join(name)).unwrap(),
+            format!("[InternetShortcut]\r\nURL={url}\r\n")
+        );
+    }
+}
+
+#[test]
+fn long_shortcut_keeps_host_and_whole_unicode_characters() {
+    let d = temp();
+    let url = format!("https://example.org/x{}#part", "📷".repeat(160));
+    let name = store_link(&url, d.path()).unwrap();
+    let stem = name.strip_suffix(".url").unwrap().strip_prefix("example.org-x").unwrap();
+    assert!(!stem.is_empty() && stem.chars().all(|c| c == '📷'));
+    assert!(name.encode_utf16().count() <= MAX_NAME_UNITS);
+    assert_eq!(
+        fs::read_to_string(d.path().join(name)).unwrap(),
+        format!("[InternetShortcut]\r\nURL={url}\r\n")
+    );
+}
+
+#[test]
 fn links_and_airdrop_numbering() {
     let d = temp();
     assert!(link_breaking("https://e/\r\nIconFile=foo"));
@@ -123,6 +156,17 @@ fn links_and_airdrop_numbering() {
         open_new(d.path(), &name).unwrap().0,
         "example.org-path-1.url"
     );
+    assert_eq!(free_number(d.path(), "example.org-path").unwrap(), 2);
+}
+
+#[test]
+fn dotted_stem_numbering_only_checks_the_final_suffix() {
+    let d = temp();
+    fs::write(d.path().join("Trip.01.jpg"), b"still").unwrap();
+    fs::write(d.path().join("trip-1.01.mov"), b"unrelated").unwrap();
+    assert_eq!(free_number(d.path(), "trip.01").unwrap(), 1);
+    fs::write(d.path().join("TRIP.01-1.MOV"), b"clip").unwrap();
+    assert_eq!(free_number(d.path(), "trip.01").unwrap(), 2);
 }
 #[test]
 fn timestamps_roundtrip() {

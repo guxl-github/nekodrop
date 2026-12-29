@@ -64,6 +64,8 @@ public:
   }
   uint32_t bar_len() const { return _bar_len; }
   bool failed() const { return _failed; }
+  /* First Windows I/O error since open; independent of the thread's GetLastError. */
+  uint32_t error_code() const { return _error_code; }
 
   uint8_t read8(uint32_t off);
   uint16_t read16(uint32_t off);
@@ -97,6 +99,7 @@ public:
   bool reopen(unsigned timeout_ms);
 
 private:
+  bool fail(uint32_t error);
   bool one(uint32_t off, uint32_t value, uint8_t width, uint8_t kind, uint32_t *read_value);
 
   void *_handle = nullptr;
@@ -104,6 +107,7 @@ private:
   uint16_t _vendor = 0, _device = 0, _subsystem = 0, _subsystem_vendor = 0;
   uint32_t _bar_len = 0;
   bool _failed = false;
+  uint32_t _error_code = 0;
   std::vector<uint8_t> _close_wire;
   std::vector<uint8_t> _wire;
 };

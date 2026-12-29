@@ -33,6 +33,14 @@ $patches = Get-ChildItem $fwSource -Filter 'WIFI_*_patch_mcu_*.bin' | Select-Obj
 if ($LASTEXITCODE -ne 0) { throw "mtk_patch_test failed ($LASTEXITCODE)" }
 & (Join-Path $build 'mtk_awdl_test.exe')
 if ($LASTEXITCODE -ne 0) { throw "mtk_awdl_test failed ($LASTEXITCODE)" }
+& (Join-Path $build 'mtk_dma_test.exe')
+if ($LASTEXITCODE -ne 0) { throw "mtk_dma_test failed ($LASTEXITCODE)" }
+& (Join-Path $build 'mtk_wfsys_test.exe')
+if ($LASTEXITCODE -ne 0) { throw "mtk_wfsys_test failed ($LASTEXITCODE)" }
+& (Join-Path $build 'mtk_io_test.exe')
+if ($LASTEXITCODE -ne 0) { throw "mtk_io_test failed ($LASTEXITCODE)" }
+& (Join-Path $build 'mtk_recovery_test.exe')
+if ($LASTEXITCODE -ne 0) { throw "mtk_recovery_test failed ($LASTEXITCODE)" }
 
 $fwDest = Join-Path $build 'firmware'
 New-Item -ItemType Directory -Force $fwDest | Out-Null

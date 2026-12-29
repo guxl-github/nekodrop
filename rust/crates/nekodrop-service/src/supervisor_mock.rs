@@ -1667,6 +1667,78 @@ fn clean_handback_code10_restarts_device() {
 const SHUTDOWN_OFF_BUS: &str = "the card stopped answering on PCIe (every register reads 0xffffffff)";
 
 #[test]
+fn uncertain_mtk_shutdown_blocks_driver_switching_even_with_zero_exit() {
+    for line in [
+        "shutdown: register proxy I/O failed (Windows error 31)",
+        "shutdown: could not clear emergency close operations (Windows error 31)",
+        "shutdown: DMA stop could not be verified",
+    ] {
+        for (dirty, restart) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (s, h, t) = setup(
+                ServiceConfig { mode: NetMode::Dedicated, ..Default::default() },
+                ChipKind::Mt792x,
+            );
+            boot(&s, &h, t);
+            {
+                let mut m = h.state();
+                let generation = m.generation;
+                m.dirty = dirty;
+                m.stop_output = Some(Output { generation, radio: true, line: line.into() });
+                m.ops.clear();
+            }
+            if restart {
+                s.woke(t + sec(10));
+            } else {
+                s.dispatch(1, &json!({"do":"stop"}), t + sec(10));
+            }
+            s.tick(t + sec(11));
+            s.tick(t + sec(12));
+            assert!(s.lock().config.card_off_bus, "recovery hold lost: {line}, dirty={dirty}, restart={restart}");
+            assert_eq!(s.snapshot()["radio"], "error");
+            let m = h.state();
+            assert!(!m.ops.iter().any(|op| matches!(op.as_str(), "radio" | "vendor" | "restart" | "proxy")), "unsafe driver operation: {:?}", m.ops);
+        }
+    }
+}
+
+#[test]
+fn register_io_failure_during_bringup_pauses_retries_and_driver_return() {
+    let (s, h, t) = setup(
+        ServiceConfig { mode: NetMode::Dedicated, ..Default::default() },
+        ChipKind::Mt792x,
+    );
+    boot(&s, &h, t);
+    h.state().ops.clear();
+    h.line("bring-up failed: register proxy I/O failed (Windows error 31)");
+    s.tick(t + sec(10));
+    s.tick(t + sec(11));
+    assert!(s.lock().config.card_off_bus);
+    assert_eq!(s.snapshot()["radio"], "error");
+    let m = h.state();
+    assert!(!m.ops.iter().any(|op| matches!(op.as_str(), "radio" | "vendor" | "restart" | "proxy")), "unsafe recovery: {:?}", m.ops);
+}
+
+#[test]
+fn recovery_fault_during_a_pending_return_sets_the_hold() {
+    for line in [
+        "shutdown: register proxy I/O failed (Windows error 31)",
+        "shutdown: could not clear emergency close operations (Windows error 31)",
+    ] {
+        let (s, h, t) = setup(
+            ServiceConfig { mode: NetMode::Dedicated, ..Default::default() },
+            ChipKind::Mt792x,
+        );
+        boot(&s, &h, t);
+        s.dispatch(1, &json!({"do":"stop"}), t + sec(10));
+        h.line(line);
+        s.tick(t + sec(11));
+        assert!(s.lock().rt.hold, "pending return lost the hold: {line}");
+        assert!(s.lock().config.card_off_bus);
+        assert!(h.state().saved_off_bus);
+    }
+}
+
+#[test]
 fn off_bus_reported_during_handback_never_binds_vendor() {
     let (s, h, t) = setup(
         ServiceConfig { mode: NetMode::Dedicated, ..Default::default() },

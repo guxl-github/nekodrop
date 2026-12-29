@@ -120,7 +120,7 @@ fn open_anchor(cx: &mut App) -> Task<gpui::Result<WindowHandle<Anchor>>> {
 }
 
 pub fn start(
-    base: &Ui,
+    base: &mut Ui,
     cx: &mut App,
     tx: mpsc::Sender<E>,
     rx: mpsc::Receiver<E>,
@@ -144,6 +144,7 @@ pub fn start(
         shell_reg::register_shell(settings.start_with_windows, L::code(), &L::t("verb"));
         shell_reg::register_identity();
     }
+    let events = tx.clone();
     let host = NativeHost::start_with_menu(
         settings.clone(),
         snapshot(&settings, &base.state),
@@ -152,6 +153,7 @@ pub fn start(
         },
         true,
     )?;
+    base.shell_events = Some(events);
     let anchor = open_anchor(cx);
     let ui = base.clone();
     Ok(Some(cx.spawn(async move |cx| {

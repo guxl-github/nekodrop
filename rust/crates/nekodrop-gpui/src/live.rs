@@ -98,6 +98,7 @@ pub struct Snapshot {
     pub default_dispatch:Value,
     pub hotkey:String,
     pub startup:bool,
+    pub quit_on_home_close: bool,
     pub hotkey_keys:String,
     pub global_hotkey:bool,
     pub name: String,
@@ -416,6 +417,7 @@ pub fn startup_appearance() -> Snapshot {
     if let Ok(paths) = nekodrop_core::persistence::AppPaths::discover() {
         if let Ok(settings) = nekodrop_core::persistence::SettingsRepository(paths.settings.clone()).load() {
             snapshot.apply_appearance(&settings);
+            snapshot.quit_on_home_close = settings.quit_on_home_close;
         }
         if load_enabled_modules(&paths.plugins.with_file_name("modules.json")).has(Modules::THEMES) {
             snapshot.themes = Arc::new(skins::discover(&paths.settings.with_file_name("themes")));
@@ -1956,6 +1958,7 @@ async fn run(
                     s.default_dispatch=tr.auto_status.clone();
                     s.hotkey=if settings.hotkey{settings.hotkey_keys.clone()}else{String::new()};
                     s.startup=settings.start_with_windows;
+                    s.quit_on_home_close = settings.quit_on_home_close;
                     s.hotkey_keys=settings.hotkey_keys.clone();
                     s.global_hotkey=settings.hotkey;
                     s.folder = settings
@@ -2345,7 +2348,7 @@ fn upgrade_settings_window() {
             assert!(!std::env::current_exe().unwrap().with_file_name("nekodrop-engine.exe").exists());
             ui.live = Some(l.clone());
             let (tx, rx) = std::sync::mpsc::channel();
-            let startup = super::shell::start(&ui, cx, tx, rx).unwrap().unwrap();
+            let startup = super::shell::start(&mut ui, cx, tx, rx).unwrap().unwrap();
             let link = l.clone();
             cx.spawn(async move |cx| {
                 if let Err(warning) = startup.await { eprintln!("{warning}"); }

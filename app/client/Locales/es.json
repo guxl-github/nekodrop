@@ -416,6 +416,8 @@
   "set.folder": "Salva los archivos recibidos para",
   "set.accentHint": "Botones, switches y el radar",
   "set.startup": "Comenzar cuando ingreso en Windows",
+  "set.quitOnHomeClose": "Salir al cerrar el panel de inicio",
+  "set.quitOnHomeCloseHint": "El botón de cierre y Alt+F4 detienen el uso compartido en segundo plano e interrumpen las transferencias. Haz clic fuera del panel para ocultarlo.",
   "set.hotkey": "Atajo global",
   "set.hotkeyRecordTip": "Clica, y luego presiona las nuevas teclas (con Ctrl, Alt, Shift o Win; Esc cancela)",
   "set.hotkeyPress": "Presione las llaves...",

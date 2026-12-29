@@ -4,6 +4,7 @@
 #include "awdl_policy.h"
 #include "mtk_caps.h"
 #include "mtk_sniffer.h"
+#include "rx_ba_reorder.h"
 
 #include <array>
 #include <cassert>
@@ -286,7 +287,7 @@ void test_chip_capabilities() {
   assert(!mtk::chip_uses_he_basic_bss(0x7922u));
   assert(!mtk::chip_uses_64k_ht_ampdu(0x7922u));
   assert(!mtk::chip_uses_long_tx_amsdu(0x7922u));
-  assert(!mtk::chip_uses_late_rx_delivery(0x7922u));
+  assert(mtk::chip_uses_late_rx_delivery(0x7922u));
   assert(!mtk::chip_follows_phone(0x7922u));
   assert(mtk::chip_uses_scan_scoped_sniffer(0x7922u));
 
@@ -746,7 +747,93 @@ static void test_pending_addba_matching_and_dup_reject() {
   assert(!mtk::consume_pending_addba(tbl, peer_a, 8, 1, ssn, amsdu));
 }
 
+// Compare the legacy timer and the Connac2 policy on the same simulated clock.
+// One callback can contain several gaps after a single AWDL receive burst.
+void test_connac2_rx_deadlines() {
+  constexpr uint64_t t = 1000000;
+  constexpr uint8_t peer[] = {2, 0, 0, 0, 0, 1};
+  std::vector<uint16_t> output;
+  auto emit = [&](const uint8_t *d, size_t n, uint8_t, int8_t) {
+    assert(n >= 26);
+    output.push_back(static_cast<uint16_t>((d[22] | (d[23] << 8)) >> 4));
+  };
+  auto send = [&](mtk::RxBaReorder &r, uint16_t seq, uint64_t at) {
+    std::array<uint8_t, 26> f{};
+    f[0] = 0x88;
+    std::memcpy(f.data() + 10, peer, 6);
+    f[22] = static_cast<uint8_t>(seq << 4);
+    f[23] = static_cast<uint8_t>(seq >> 4);
+    assert(r.process(f.data(), f.size(), 149, -45, at, emit));
+  };
+  auto burst = [&](uint32_t chip, bool old) {
+    mtk::RxBaReorder r;
+    const bool enabled = mtk::chip_uses_late_rx_delivery(chip);
+    r.set_deliver_late(old ? chip == 0x7961u : enabled);
+    r.set_frame_deadlines(!old && enabled);
+    output.clear();
+    r.on_addba(peer, 0, 0, 64, t, emit);
+    for (uint16_t i = 1; i < 8; i += 2) send(r, i, t);
+    r.flush_expired(t + 39999, emit);
+    assert(output.empty());
+    for (unsigned step = 1; step <= 4; ++step) {
+      r.flush_expired(t + step * 40000u, emit);
+      if (output.size() == 4) {
+        assert((output == std::vector<uint16_t>{1, 3, 5, 7}));
+        return step * 40u;
+      }
+    }
+    return 0u;
+  };
+  for (uint32_t chip : {0x7961u, 0x7922u}) {
+    const unsigned before = burst(chip, true);
+    const unsigned after = burst(chip, false);
+    assert(before == 160 && after == 40);
+    std::printf("PASS: %s four RX gaps, simulated final release %u -> %u ms\n",
+                chip == 0x7961u ? "MT7921" : "MT7922", before, after);
+  }
+  assert(burst(0x7920u, false) == 160);
+
+  mtk::RxBaReorder r;
+  r.set_deliver_late(true);
+  r.set_frame_deadlines(true);
+  output.clear();
+  // A partial drain at 39 ms must not restart the timer on buffered seq 1.
+  // Seq 3 is new: it must still receive its own wait behind missing seq 2.
+  r.on_addba(peer, 0, 4094, 64, t, emit);
+  send(r, 4095, t);
+  send(r, 1, t);
+  send(r, 3, t + 38000);
+  send(r, 4094, t + 39000);
+  assert((output == std::vector<uint16_t>{4094, 4095}));
+  r.flush_expired(t + 40000, emit);
+  assert((output == std::vector<uint16_t>{4094, 4095, 1}));
+  send(r, 0, t + 41000);
+  send(r, 0, t + 42000);
+  r.flush_expired(t + 77999, emit);
+  assert(output.size() == 4 && output.back() == 0);
+  assert(r.late() == 1 && r.duplicates() == 1 && r.resyncs() == 0);
+  r.flush_expired(t + 78000, emit);
+  assert(output.size() == 5 && output.back() == 3);
+  assert(r.timeouts() == 2);
+
+  // The existing 75%-full window policy still expedites at 20 ms.
+  r.clear();
+  output.clear();
+  r.on_addba(peer, 0, 0, 8, t, emit);
+  for (uint16_t i = 1; i < 8; ++i) if (i != 4) send(r, i, t);
+  r.flush_expired(t + 19999, emit);
+  assert(output.empty());
+  r.flush_expired(t + 20000, emit);
+  assert((output == std::vector<uint16_t>{1, 2, 3, 5, 6, 7}));
+  r.clear();
+  assert(r.late() == 1);
+  r.on_addba(peer, 0, 4, 8, t + 30000, emit);
+  send(r, 4, t + 31000);
+  assert(output.size() == 7 && output.back() == 4 && r.late() == 1);
+}
+
 int main() {
+  test_connac2_rx_deadlines();
   test_scoped_sniffer();
   test_pending_addba_matching_and_dup_reject();
   test_multipeer_isolation_and_eviction();

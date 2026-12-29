@@ -41,13 +41,14 @@ fn classify(s: &str) -> Option<&'static str> {
         Some(
             "awdl_tx_stall"
             | "radio_rx_stall"
+            | "rx_rearm" | "rx_reset" | "rx_recovered" | "rx_recovery_failed"
             | "awdl_yield_bursts"
             | "tx_ba_fallback"
             | "rx_ba_restore_failed"
             | "fw_nvm_or_boot_failed",
         ) => return Some("radio"),
-        Some("mdns_host_unreachable") => return Some("connection"),
-        Some("ble_beacon_timeout" | "sta_dhcp_timeout" | "pipe_timeout") => return Some("timeout"),
+        Some("mdns_host_unreachable" | "discover_local_block" | "discover_refused" | "discover_unanswered") => return Some("connection"),
+        Some("ble_beacon_timeout" | "sta_dhcp_timeout" | "pipe_timeout" | "discover_timeout") => return Some("timeout"),
         _ => {}
     }
     // Periodic "tx: N acked, M failed" is a cumulative metric, not M new failures.
@@ -95,11 +96,14 @@ fn bounded(text: &str) -> &str {
     &text[..n]
 }
 fn subsystem(s: &str) -> Option<&'static str> {
+    if let Some(kind) = nekodrop_mcp::radio::discover_kind(s) {
+        return Some(kind);
+    }
     if s.contains("mdns:") && s.contains("[winerror 10065]") {
         return Some("mdns_host_unreachable");
     }
     if s.contains("rx-stall stage-") {
-        return Some("radio_rx_stall");
+        return nekodrop_mcp::radio::recovery_kind(s).or(Some("radio_rx_stall"));
     }
     // Match events only. Periodic snapshots include both "0 Block Acks" and DELBA counts.
     if s.contains("reading the nvm failed") || s.contains("firmware stopped during startup") {
@@ -279,6 +283,17 @@ pub(super) fn compact_buffers(data: &mut Value) {
 }
 impl Access {
     pub(in crate::live) fn observe(&mut self, v: &Value) {
+        // Capture periodic counters before service_category discards non-errors.
+        // Never feed these samples into the error counts.
+        let at = now();
+        let name = v["event"].as_str().unwrap_or_default();
+        let data = &v["data"];
+        let text = bounded(data["line"].as_str().unwrap_or_default());
+        if name == "service.log" {
+            self.radio_evidence.service(at, text);
+        } else if v["protocol"] == "airdrop" {
+            self.radio_evidence.airdrop(at, name, data, text);
+        }
         let Some(event) = [
             "service.log",
             "protocol.log",
@@ -305,7 +320,6 @@ impl Access {
             }
             _ => return,
         };
-        let data = &v["data"];
         let code = match event {
             "protocol.stopped" => Some("stopped"),
             "protocol.failed" => Some("start_failed"),
@@ -329,7 +343,7 @@ impl Access {
                 .as_i64()
                 .filter(|n| (i32::MIN as i64..=u32::MAX as i64).contains(n));
             self.record(Log {
-                at: now(),
+                at,
                 key: Key {
                     source,
                     event,
@@ -405,6 +419,14 @@ impl Access {
         window["events_10m"] = json!(recent);
         window["groups_omitted"] = json!(groups.len().saturating_sub(32));
         groups.truncate(32);
+        // Preserve the actual order of recent classified events too. A group count
+        // across the hour is neither a sequence nor a count of separate incidents.
+        let rows: Vec<_> = self.logs.iter().rev()
+            .filter(|e| (at.saturating_sub(HOUR)..=at).contains(&e.at))
+            .take(96).map(Log::value).collect();
+        window["detail_omitted"] = json!(total as usize - rows.len());
+        data["recent_events"] = Value::Array(rows);
+        data["radio_evidence"] = self.radio_evidence.snapshot(at);
         data["log_window"] = window;
         data["recent_diagnostics"] = Value::Array(groups);
     }
@@ -460,6 +482,52 @@ impl Access {
         result["window"] = self.coverage(at);
         Ok(result)
     }
+}
+#[test]
+fn radio_counters_and_recovery_are_independent_of_the_rollup() {
+    let mut a = Access::default();
+    for line in [
+        "radio: 19:25:31.000 mtkradio: rx: 978 frames, 861 awdl, 102 addressed to us, 0 our own echoes, ba=0/0/3/1; tx: 1669 acked, 1 failed",
+        "awdld: 19:25:31 INFO : peers 1 | rx action 861, data 182 (73 joined) | tx action 2379, data 417 | unicast rx 178 | sync tree private",
+    ] {
+        a.observe(&json!({"event":"service.log","data":{"line":line}}));
+    }
+    assert!(a.logs.is_empty());
+    for line in [
+        "radio: rx-stall stage-1: 0 frames for 10s (quiet ch 149); re-arming RX path",
+        "radio: rx-stall stage-2: still 0 frames 8s after re-arm; running in-process WFSYS recovery",
+        "radio: rx-stall stage-2: recovered cleanly on ch 149",
+        "radio: rx-stall stage-2: recovery failed (private)",
+    ] {
+        a.observe(&json!({"event":"service.log","data":{"line":line}}));
+    }
+    for event in ["peer", "peer_gone"] {
+        a.observe(&json!({"event":"protocol.event","protocol":"airdrop",
+            "data":{"event":event,"name":"private","id":"private"}}));
+    }
+    for _ in 0..120 {
+        a.observe(&json!({"event":"protocol.log","protocol":"airdrop",
+            "data":{"line":"a receiver at private does not answer yet: timed out"}}));
+    }
+    let mut s = json!({"unix_ms":now()});
+    a.diagnostic_window(&mut s);
+    assert_eq!(s["log_window"]["events"],124);
+    assert_eq!(s["log_window"]["detail_omitted"],28);
+    assert_eq!(s["recent_diagnostics"].as_array().unwrap().len(),5);
+    assert_eq!(s["recent_diagnostics"][0]["count"],120);
+    assert_eq!(s["recent_events"][0]["signal"],"discover_timeout");
+    let rows = s["radio_evidence"]["timeline"].as_array().unwrap();
+    assert!(rows.iter().any(|p| p["rx_awdl"] == 861 && p["tx_failed"] == 1));
+    assert!(rows.iter().any(|p| p["unicast_rx"] == 178 && p["peers"] == 1));
+    assert!(!s.to_string().contains("private"));
+    let text = nekodrop_mcp::report::render(&s);
+    for label in ["rx_rearm","rx_reset","rx_recovered","rx_recovery_failed","peer_gone","unicast_rx","discover_timeout"] {
+        assert!(text.contains(label), "{label}");
+    }
+    assert!(!text.contains("private"));
+    a.configure(&mut Status::default(),false,false);
+    a.diagnostic_window(&mut s);
+    assert_eq!(s["radio_evidence"]["timeline"],json!([]));
 }
 #[test]
 fn hour_and_bursts() {
@@ -528,6 +596,10 @@ fn subsystem_signals() {
         assert_eq!(signal(line), Some(label));
         assert!(category(line).is_some());
     }
+    let denied = "a receiver at private does not answer yet: (os error 10013); this PC refused the connection itself";
+    assert_eq!(signal(denied), Some("discover_local_block"));
+    assert_eq!(category(denied), Some("connection"));
+    assert_eq!(category("source file: access denied"), Some("permission"));
     assert_eq!(signal("timeout secret"), None);
     assert_eq!(category("mtkradio: tx: 2805 acked, 11 failed"), None);
     assert_eq!(

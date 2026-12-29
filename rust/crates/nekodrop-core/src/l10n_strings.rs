@@ -445,6 +445,8 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("set.folder", "接收文件夹", "Save received files to"),
     ("set.accentHint", "用于按钮、开关和雷达", "Buttons, switches and the radar"),
     ("set.startup", "登录 Windows 时自动启动", "Start when I sign in to Windows"),
+    ("set.quitOnHomeClose", "关闭首页时退出", "Quit when closing the Home panel"),
+    ("set.quitOnHomeCloseHint", "点击关闭按钮或按 Alt+F4 会停止后台收发并中断传输。点击面板外部可隐藏面板。", "The close button and Alt+F4 stop background sharing and interrupt transfers. Click outside the panel to hide it."),
     ("set.hotkey", "全局快捷键", "Global shortcut"),
     ("set.hotkeyRecordTip", "按下含 Ctrl、Alt、Shift 或 Win 的组合键，按 Esc 取消。", "Click, then press the new keys (with Ctrl, Alt, Shift or Win; Esc cancels)"),
     ("set.hotkeyPress", "请按下组合键…", "Press the keys…"),

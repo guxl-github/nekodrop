@@ -94,7 +94,7 @@ public:
   void set_stop_check(StopCheck fn) { _stopping = std::move(fn); }
 
   /* Safe hardware probe: opens RegProxy, reads MT_HW_CHIPID/REV, tests driver-own. */
-  bool probe(std::string &error);
+  bool probe(std::string &error, bool verify_cleanup = false);
 
   /* Hardware RGU whole-subsystem reset + release ownership (helps OEM mtkwlex rebind). */
   bool hard_reset(std::string &error);
@@ -183,12 +183,16 @@ public:
   bool use_long_tx_amsdu(const uint8_t mac[6], uint16_t max_mpdu);
 
 private:
+  friend struct MtkRecoveryTest;
   uint32_t translate_addr(uint32_t addr);
   uint32_t remap_l1(uint32_t addr);
 
-  bool driver_own(std::string &error);
+  bool driver_own(std::string &error, bool allow_reset_recovery = true);
   bool wfsys_reset(std::string &error);
   bool off_bus();
+  bool proxy_error(std::string &error) const;
+  bool clear_close_ops();
+  bool log_power_state(const char *stage);
   bool dma_disable(bool force, std::string &error);
   bool dma_init(std::string &error);
   bool dma_enable(std::string &error);

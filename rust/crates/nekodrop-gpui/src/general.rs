@@ -9,6 +9,7 @@ pub struct General {
     pub targets: targets::Targets,
     pub focus: Option<FocusHandle>,
     startup: Option<bool>,
+    quit_on_home_close: Option<bool>,
     hotkey: Option<bool>,
     keys: Option<String>,
     pub recording: bool,
@@ -60,6 +61,9 @@ impl General {
         }
         if let Some(v) = self.startup.filter(|v| *v != s.startup) {
             p["StartWithWindows"] = json!(v);
+        }
+        if let Some(v) = self.quit_on_home_close.filter(|v| *v != s.quit_on_home_close) {
+            p["QuitOnHomeClose"] = json!(v);
         }
         if let Some(v) = self.hotkey.filter(|v| *v != s.global_hotkey) {
             p["Hotkey"] = json!(v);
@@ -445,6 +449,15 @@ impl Ui {
             cx,
             move |s, _, _| s.prefs.general.startup = Some(!startup),
         ), L::t("set.startup"), startup));
+        let quit = g.quit_on_home_close.unwrap_or(self.state.quit_on_home_close);
+        let label = L::t("set.quitOnHomeClose");
+        let y = group.row(cx, label.clone(), L::t("set.quitOnHomeCloseHint"), 40., false);
+        group.child(accessibility::toggle(click(
+            pages::toggle(482., y - 10., quit, self.still),
+            89605,
+            cx,
+            move |s, _, _| s.prefs.general.quit_on_home_close = Some(!quit),
+        ), label, quit));
         let y = group.row(cx, L::t("set.hotkey"), hint, 40., false);
         group.child(accessibility::toggle(click(
             pages::toggle(482., y - 10., hotkey, self.still),
@@ -576,7 +589,8 @@ mod tests {
         assert_eq!(patch, json!({}));
         g.hotkey = Some(true);
         g.startup = Some(true);
+        g.quit_on_home_close = Some(true);
         g.patch(&state, &mut patch);
-        assert_eq!(patch, json!({"Hotkey":true,"StartWithWindows":true}));
+        assert_eq!(patch, json!({"Hotkey":true,"StartWithWindows":true,"QuitOnHomeClose":true}));
     }
 }

@@ -416,6 +416,8 @@
   "set.folder": "接收檔案儲存位置",
   "set.accentHint": "按鈕、開關和雷達的顏色",
   "set.startup": "登入 Windows 時自動啟動",
+  "set.quitOnHomeClose": "關閉首頁時結束程式",
+  "set.quitOnHomeCloseHint": "按一下關閉按鈕或按 Alt+F4 會停止背景收發並中斷傳輸。按一下面板外部可隱藏面板。",
   "set.hotkey": "全域快捷鍵",
   "set.hotkeyRecordTip": "點一下，再按下新的組合鍵（需要 Ctrl / Alt / Shift / Win 之一，Esc 取消）",
   "set.hotkeyPress": "請按下組合鍵…",

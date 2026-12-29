@@ -40,13 +40,33 @@ fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) 
 #[derive(Default)]
 struct Meter {
     previous: Option<(Instant, u64)>,
+    last_progress: Option<Instant>,
     rate: Option<f64>,
     done: u64,
 }
 impl Meter {
+    // Progress notifications can keep arriving with the same byte count.
+    fn expire(&mut self, now: Instant) -> bool {
+        if self.last_progress.is_some_and(|at| now.saturating_duration_since(at).as_secs() >= 2) {
+            self.last_progress = None;
+            self.previous = None;
+            return self.rate.take().is_some();
+        }
+        false
+    }
+
     fn update(&mut self, bytes: u64, now: Instant) {
         if bytes < self.done {
             *self = Self::default();
+        }
+        self.expire(now);
+        // Zero can seed a new transfer. After a stall only forward progress
+        // may seed the next sample, even if a timer already expired the rate.
+        if self.previous.is_none() && bytes == self.done && bytes != 0 {
+            return;
+        }
+        if bytes > self.done {
+            self.last_progress = Some(now);
         }
         self.done = bytes;
         let (last, base) = *self.previous.get_or_insert((now, bytes));
@@ -105,15 +125,18 @@ fn outgoing_records(
     } else {
         L::f("send.summary", &[&first, &files.len(), &(files.len() - 1)])
     };
+    let mut has_directory = false;
     let bytes = files
         .iter()
         .filter_map(|path| std::fs::metadata(path).ok())
+        .inspect(|m| has_directory |= m.is_dir())
         .filter(|m| m.is_file())
         .fold(0u64, |sum, m| sum.saturating_add(m.len()));
     vec![TransferRecord {
         name,
         paths: files,
-        bytes: if bytes == 0 { transferred } else { bytes },
+        // Directory contents are included in worker progress, not file metadata.
+        bytes: if has_directory || bytes == 0 { bytes.max(transferred) } else { bytes },
         ..make()
     }]
 }
@@ -535,8 +558,13 @@ impl Transfers {
         });
         self.prune_results();
         let mut changed = self.peers.len() != before;
-        changed |= self.reset_completed(Instant::now());
+        let now = Instant::now();
+        changed |= self.reset_completed(now);
+        for recv in self.incoming.values_mut() {
+            changed |= recv.meter.expire(now);
+        }
         for send in self.outgoing.values_mut() {
+            changed |= send.meter.expire(now);
             if send.armed.is_some_and(|t| t.elapsed().as_secs() >= 3) {
                 send.armed = None;
                 changed = true;
@@ -1790,6 +1818,59 @@ mod transfer_parity {
             }})).unwrap();
             assert_eq!(path.exists(), keep || stale);
         }
+    }
+
+    fn check_stalled_rate(expire_by_timer: bool) {
+        use std::time::Duration;
+        let mut meter = Meter::default();
+        let t = Instant::now();
+        meter.update(0, t);
+        meter.update(4096, t + Duration::from_millis(500));
+        meter.update(4096, t + Duration::from_secs(2));
+        assert!(!meter.expire(t + Duration::from_millis(2499)));
+        let deadline = t + Duration::from_millis(2500);
+        if expire_by_timer {
+            assert!(meter.expire(deadline));
+        } else {
+            meter.update(4096, deadline);
+        }
+        assert!(meter.previous.is_none());
+        meter.update(4096, t + Duration::from_secs(3));
+        assert!(meter.previous.is_none());
+        assert_eq!(meter.done, 4096);
+        assert_eq!(meter.label("42%".into(), true), "42%");
+        assert!(!meter.expire(t + Duration::from_secs(3)));
+        meter.update(8192, t + Duration::from_secs(4));
+        assert!(meter.rate.is_none());
+        meter.update(9216, t + Duration::from_millis(4500));
+        assert_eq!(meter.label("50%".into(), true), "50% · 2.0 KB/s");
+    }
+
+    #[test]
+    fn stalled_rate_expires_once_and_resumes_without_old_samples() {
+        check_stalled_rate(true);
+    }
+
+    #[test]
+    fn duplicate_progress_expires_rate_without_reseeding_it() {
+        check_stalled_rate(false);
+    }
+
+    #[test]
+    fn mixed_history_counts_directory_progress_without_double_counting_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file.txt");
+        let dir = tmp.path().join("folder");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&file, b"abc").unwrap();
+        std::fs::write(dir.join("child.txt"), b"12345").unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let dir = dir.to_string_lossy().into_owned();
+        let bytes = |paths, sent| outgoing_records("peer", paths, "done", "", sent)[0].bytes;
+        assert_eq!(bytes(vec![file.clone(), dir.clone()], 8), 8);
+        assert_eq!(bytes(vec![file.clone(), dir.clone()], 0), 3);
+        assert_eq!(bytes(vec![dir], 5), 5);
+        assert_eq!(bytes(vec![file], 8), 3);
     }
 
     #[test]

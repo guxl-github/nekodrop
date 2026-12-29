@@ -220,6 +220,7 @@ struct Ui {
     keyboard: accessibility::Keyboard,
     edit: input::Edit,
     live: Option<live::Live>,
+    shell_events: Option<std::sync::mpsc::Sender<nekodrop_win_shell::contract::ShellEvent>>,
     state: live::Snapshot,
     tracks: motion::Tracks,
     panel: placement::Panel,
@@ -280,6 +281,7 @@ impl Ui {
             keyboard: Default::default(),
             edit: Default::default(),
             live: None,
+            shell_events: None,
             state: Default::default(),
             tracks: Default::default(),
             panel: Default::default(),
@@ -581,6 +583,12 @@ impl Ui {
                     }
                     if page == Main {
                         cx.observe_window_activation(win, Ui::on_panel_activation).detach();
+                        // Alt+F4 arrives as a native close request. Programmatic
+                        // dismissals (tray toggle, outside click) bypass this hook.
+                        let owner = cx.weak_entity();
+                        win.on_window_should_close(cx, move |_, cx| {
+                            !owner.upgrade().is_some_and(|ui| ui.read(cx).request_home_quit())
+                        });
                     }
                     child.watch(cx);
                     child
@@ -693,8 +701,8 @@ impl Ui {
                 at(width - 40., header_y, 40., 39.).child(icon(18., 20., "\u{e8bb}", 10., SUB)),
                 1,
                 cx,
-                |s, w, cx| s.close_panel(w, cx),
-            ).aria_label(L::t("send.close"))));
+                Ui::explicit_close,
+            ).aria_label(L::t(if self.quits_on_close() { "tray.quit" } else { "send.close" }))));
         let mut root=root;
         if mac {
             for (i,(color,glyph)) in [(0xff5f57,"×"),(0xfebc2e,"−"),(0x28c840,"+")].into_iter().enumerate(){
@@ -702,7 +710,8 @@ impl Ui {
                 root=if i==2 && self.page==Main{root.child(dot.opacity(0.45))}else{
                     root.child(click(dot.child(center(6.,6.,12.,glyph,10.,0x272727)
                         .opacity(0.).hover(|s|s.opacity(1.))),99810+i,cx,move|s,w,cx|{
-                        if i==0||s.page==Main{s.close_panel(w,cx)}
+                        if i==0{s.explicit_close(w,cx)}
+                        else if s.page==Main{s.close_panel(w,cx)}
                         else if i==1{w.minimize_window()}else{w.zoom_window()}
                     }))
                 }
@@ -862,7 +871,7 @@ fn main() {
         })
         .detach();
 
-        let startup = shell::start(&ui, cx, tx, rx);
+        let startup = shell::start(&mut ui, cx, tx, rx);
         cx.spawn(async move |cx| {
             let result = match startup {
                 Ok(Some(task)) => task.await,

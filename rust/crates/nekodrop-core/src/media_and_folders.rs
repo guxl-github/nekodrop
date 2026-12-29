@@ -662,7 +662,7 @@ impl ReceivedText {
     }
 }
 
-fn decode_text_with_bom(bytes: &[u8]) -> Option<String> {
+pub(crate) fn decode_text_with_bom(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return std::str::from_utf8(rest).ok().map(str::to_string);
     }

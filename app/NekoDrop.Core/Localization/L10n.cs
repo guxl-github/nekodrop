@@ -411,6 +411,8 @@ public static class L
         ["set.folder"] = ("接收文件保存位置", "Save received files to"),
         ["set.accentHint"] = ("按钮、开关和雷达的颜色", "Buttons, switches and the radar"),
         ["set.startup"] = ("登录 Windows 时自动启动", "Start when I sign in to Windows"),
+        ["set.quitOnHomeClose"] = ("关闭首页时退出", "Quit when closing the Home panel"),
+        ["set.quitOnHomeCloseHint"] = ("点击关闭按钮或按 Alt+F4 会停止后台收发并中断传输。点击面板外部可隐藏面板。", "The close button and Alt+F4 stop background sharing and interrupt transfers. Click outside the panel to hide it."),
         ["set.hotkey"] = ("全局呼出快捷键", "Global shortcut"),
         ["set.hotkeyRecordTip"] = ("点一下，再按下新的组合键（需要 Ctrl / Alt / Shift / Win 之一，Esc 取消）", "Click, then press the new keys (with Ctrl, Alt, Shift or Win; Esc cancels)"),
         ["set.hotkeyPress"] = ("请按下组合键…", "Press the keys…"),

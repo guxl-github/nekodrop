@@ -25,8 +25,11 @@ fn probe_off_bus(cmd: std::process::Command) -> Result<bool> {
     // mtkradio prints this to stderr and exits 1 when it confirms the card is off-bus.
     if diagnostics.contains("the card stopped answering on PCIe") {
         Ok(true)
-    } else if output.status.success() {
+    } else if output.status.success()
+        && diagnostics.contains("PROBE RECOVERY OK! MTK cleanup verified.") {
         Ok(false)
+    } else if output.status.success() {
+        Err(format!("radio recovery probe did not verify cleanup: {}", diagnostics.trim()))
     } else {
         Err(format!("radio recovery probe failed: {}: {}", output.status, diagnostics.trim()))
     }
@@ -181,7 +184,9 @@ impl HardwareBackend for WindowsHardwareBackend {
                 .join("radio")
                 .join(radio_backends::chip_exe_name(c.profile.chip)),
         );
-        cmd.arg("--probe");
+        // --probe keeps older binaries from entering normal bring-up if they do
+        // not know --verify-cleanup; the success marker above then fails closed.
+        cmd.args(["--probe", "--verify-cleanup"]);
         probe_off_bus(cmd)
     }
     fn initialize(&self) -> Result<()> {
@@ -633,8 +638,20 @@ mod tests {
 
     #[test]
     fn successful_probe_is_healthy_with_stderr_output() {
-        let cmd = probe_command("[Console]::Error.WriteLine('PROBE OK! MTK chip ready for bring-up.'); exit 0");
+        let cmd = probe_command("[Console]::Error.WriteLine('PROBE RECOVERY OK! MTK cleanup verified.'); exit 0");
         assert_eq!(probe_off_bus(cmd), Ok(false));
+    }
+
+    #[test]
+    fn successful_legacy_probe_does_not_verify_cleanup() {
+        let cmd = probe_command("[Console]::Error.WriteLine('PROBE OK! MTK chip ready for bring-up.'); exit 0");
+        assert!(probe_off_bus(cmd).is_err(), "register access alone must not release the recovery hold");
+    }
+
+    #[test]
+    fn failed_cleanup_probe_cannot_release_hold_with_a_success_marker() {
+        let cmd = probe_command("[Console]::Error.WriteLine('PROBE RECOVERY OK! MTK cleanup verified.'); exit 1");
+        assert!(probe_off_bus(cmd).is_err());
     }
 
     #[test]

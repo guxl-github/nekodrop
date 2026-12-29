@@ -184,6 +184,19 @@ impl SettingsRepository {
 mod upgrade_parity {
     use super::*;
     #[test]
+    fn quit_on_home_close_is_opt_in_and_survives_other_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SettingsRepository(dir.path().join("settings.json"));
+        repo.update(&json!({"StartWithWindows":true})).unwrap();
+        assert!(!repo.load().unwrap().quit_on_home_close);
+        repo.update(&json!({"QuitOnHomeClose":true})).unwrap();
+        repo.update(&json!({"StartWithWindows":false})).unwrap();
+        assert!(repo.load().unwrap().quit_on_home_close);
+        repo.update(&json!({"QuitOnHomeClose":false})).unwrap();
+        assert!(!repo.load().unwrap().quit_on_home_close);
+    }
+
+    #[test]
     fn xiaomi_interface_survives_unrelated_edits_and_can_be_cleared() {
         let dir = tempfile::tempdir().unwrap();
         let repo = SettingsRepository(dir.path().join("settings.json"));

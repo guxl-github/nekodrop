@@ -36,6 +36,7 @@ public:
   struct BufferedFrame {
     bool present = false;
     uint16_t seq = 0;
+    uint64_t queued_us = 0;
     uint8_t channel = 0;
     int8_t dbm = -127;
     std::vector<uint8_t> data;
@@ -58,6 +59,10 @@ public:
   /* Pass on, once, a frame that comes after the window gave up waiting for it, instead of
    * dropping it as a duplicate: TCP takes it as reordering, not as a loss. */
   void set_deliver_late(bool on) { _deliver_late = on; }
+
+  /* Connac2: multiple gaps in a burst share the wait the buffered frames
+   * have already spent. Other backends retain the original per-gap timer. */
+  void set_frame_deadlines(bool on) { _frame_deadlines = on; }
 
   template <typename EmitFn>
   void on_addba(const uint8_t peer[6], uint8_t tid, uint16_t ssn, uint16_t win,
@@ -200,6 +205,7 @@ public:
     }
     slot.present = true;
     slot.seq = seq;
+    slot.queued_us = now_us;
     slot.channel = channel;
     slot.dbm = dbm;
     slot.data.assign(frame, frame + len);
@@ -219,8 +225,13 @@ public:
         drain_in_order(s, now_us, emit);
         if (s.buffered == 0) continue;
       }
-      if (now_us < s.oldest_us ||
-          now_us - s.oldest_us < nd_reorder_wait(s.buffered, s.win_size)) continue;
+      if (now_us < s.oldest_us) continue;
+      const auto wait = nd_reorder_wait(s.buffered, s.win_size);
+      if (now_us - s.oldest_us < wait) continue;
+      if (_frame_deadlines) {
+        flush_due(s, now_us, wait, emit);
+        continue;
+      }
       /* Find the nearest occupied slot ahead of head_seq and jump to it. */
       uint16_t best_diff = kMaxWin;
       for (uint16_t d = 1; d < s.win_size; d++) {
@@ -329,9 +340,36 @@ private:
     }
     if (s.buffered == 0) {
       s.oldest_us = 0;
-    } else if (drained || s.oldest_us == 0) {
+    } else if (!_frame_deadlines && (drained || s.oldest_us == 0)) {
       s.oldest_us = now_us;
     }
+  }
+
+  /* oldest_us is a cheap lower bound: a partial drain may have removed the
+   * oldest frame. Only scan on expiry, never on the in-order fast path.
+   * Advance through the last expired slot, preserving sequence order and
+   * leaving any younger tail behind its own gap. advance_to also records
+   * exactly which skipped sequence numbers are eligible for late delivery. */
+  template <typename EmitFn>
+  void flush_due(Session &s, uint64_t now_us, uint64_t wait, EmitFn &&emit) {
+    uint16_t through = 0;
+    uint64_t next = now_us;
+    for (uint16_t d = 1; d < s.win_size; ++d) {
+      const uint16_t seq = static_cast<uint16_t>((s.head_seq + d) & 0x0fffu);
+      const auto &slot = s.slots[seq & (kMaxWin - 1u)];
+      if (!slot.present || slot.seq != seq) continue;
+      if (now_us >= slot.queued_us && now_us - slot.queued_us >= wait) {
+        through = static_cast<uint16_t>(d + 1);
+        next = now_us;
+      } else if (slot.queued_us < next) {
+        next = slot.queued_us;
+      }
+    }
+    s.oldest_us = next;
+    if (through == 0) return;
+    advance_to(s, static_cast<uint16_t>((s.head_seq + through) & 0x0fffu), emit);
+    ++_timeouts;
+    drain_in_order(s, now_us, emit);
   }
 
   template <typename EmitFn>
@@ -357,6 +395,7 @@ private:
   uint64_t _resyncs = 0;
   uint64_t _late = 0;
   bool _deliver_late = false;
+  bool _frame_deadlines = false;
 };
 
 } // namespace mtk

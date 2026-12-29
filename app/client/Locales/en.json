@@ -416,6 +416,8 @@
   "set.folder": "Save received files to",
   "set.accentHint": "Buttons, switches and the radar",
   "set.startup": "Start when I sign in to Windows",
+  "set.quitOnHomeClose": "Quit when closing the Home panel",
+  "set.quitOnHomeCloseHint": "The close button and Alt+F4 stop background sharing and interrupt transfers. Click outside the panel to hide it.",
   "set.hotkey": "Global shortcut",
   "set.hotkeyRecordTip": "Click, then press the new keys (with Ctrl, Alt, Shift or Win; Esc cancels)",
   "set.hotkeyPress": "Press the keys…",

@@ -8,6 +8,9 @@
 #include "mtk_dev.h"
 #include "mtk_patch.h"
 #include "mtk_platform.h"
+#include "mtk_dma_stop.h"
+#include "mtk_recovery.h"
+#include "mtk_wfsys_reset.h"
 
 namespace mtk {
 
@@ -378,6 +381,7 @@ bool MtkDevice::poll_reg(uint32_t addr, uint32_t mask, uint32_t want, unsigned t
   const uint64_t deadline = now_ms() + timeout_ms;
   for (;;) {
     const uint32_t v = rr(addr);
+    if (_proxy.failed()) return false;
     if (v != 0xdeadfeedu && v != 0xffffffffu && (v & mask) == want) return true;
     if (now_ms() >= deadline) return false;
     plat::sleep_ms(1);
@@ -390,27 +394,77 @@ bool MtkDevice::poll_reg(uint32_t addr, uint32_t mask, uint32_t want, unsigned t
 /* NekoDropService looks for this text: it then stops retrying and keeps the vendor driver
  * off the card (#338). Keep it in step with Supervisor.OffBusMarker. */
 static const char *const kOffBus = "the card stopped answering on PCIe (every register reads 0xffffffff)";
+static const char *const kRecoveryPowerCycle =
+    "Shut the PC down, unplug its power for a minute, then start it again.";
 
 /* The PCIe MAC, the always-on power control and the Wi-Fi subsystem all read all-ones: the
  * device is off the bus, not merely asleep or owned by the firmware. */
 bool MtkDevice::off_bus() {
-  return _proxy.read32(MT_PCIE_MAC_PM) == 0xffffffffu && rr(MT_CONN_ON_LPCTL) == 0xffffffffu &&
-         rr(MT_WFSYS_SW_RST_B) == 0xffffffffu;
+  const uint32_t pm = _proxy.read32(MT_PCIE_MAC_PM);
+  const uint32_t lpctl = rr(MT_CONN_ON_LPCTL);
+  const uint32_t rst = rr(MT_WFSYS_SW_RST_B);
+  const bool all_ones = pm == 0xffffffffu && lpctl == 0xffffffffu && rst == 0xffffffffu;
+  // read32 also returns all-ones on an IOCTL failure. Only successful register
+  // reads can establish the off-bus marker consumed by the service.
+  if (all_ones || _proxy.failed()) {
+    log("card check: PCIe_PM=" + hex32(pm) + " LPCTL=" + hex32(lpctl) +
+        " WFSYS_RST=" + hex32(rst) + " proxy_error=" + std::to_string(_proxy.error_code()));
+  }
+  return all_ones && !_proxy.failed();
 }
 
-bool MtkDevice::driver_own(std::string &error) {
+bool MtkDevice::proxy_error(std::string &error) const {
+  if (!_proxy.failed()) return false;
+  error = "register proxy I/O failed (Windows error " + std::to_string(_proxy.error_code()) + ")";
+  return true;
+}
+
+bool MtkDevice::clear_close_ops() {
+  if (!_proxy.set_close_ops({})) {
+    log("shutdown: could not clear emergency close operations (Windows error " +
+        std::to_string(_proxy.error_code()) + ")");
+    return false;
+  }
+  log("shutdown: emergency close operations cleared");
+  return true;
+}
+
+bool MtkDevice::log_power_state(const char *stage) {
+  const uint32_t pm = _proxy.read32(MT_PCIE_MAC_PM);
+  const uint32_t lpctl = rr(MT_CONN_ON_LPCTL);
+  const uint32_t rst = rr(MT_WFSYS_SW_RST_B);
+  const uint32_t dma = rr(MT_WFDMA0_GLO_CFG);
+  const uint32_t ext = rr(MT_WFDMA0_GLO_CFG_EXT0);
+  log(std::string(stage) + ": PCIe_PM=" + hex32(pm) + " LPCTL=" + hex32(lpctl) +
+      " WFSYS_RST=" + hex32(rst) + " DMA=" + hex32(dma) + " DMA_EXT=" + hex32(ext) +
+      " proxy_error=" + std::to_string(_proxy.error_code()));
+  if (pm == 0xffffffffu && lpctl == 0xffffffffu && rst == 0xffffffffu && !_proxy.failed()) {
+    log(kOffBus);
+    return false;
+  }
+  std::string error;
+  if (proxy_error(error)) {
+    log(std::string(stage) + ": " + error);
+    return false;
+  }
+  return true;
+}
+
+bool MtkDevice::driver_own(std::string &error, bool allow_reset_recovery) {
   auto owned = [this](uint32_t &lpctl, uint32_t &rst) {
     lpctl = rr(MT_CONN_ON_LPCTL);
     rst = rr(MT_WFSYS_SW_RST_B);
-    return lpctl != 0xdeadfeedu && (lpctl & PCIE_LPCR_HOST_OWN_SYNC) == 0 &&
+    return !_proxy.failed() && lpctl != 0xdeadfeedu && (lpctl & PCIE_LPCR_HOST_OWN_SYNC) == 0 &&
            rst != 0xdeadfeedu && rst != 0xffffffffu;
   };
   auto handshake = [&](unsigned timeout_ms, uint32_t &lpctl, uint32_t &rst) {
     const uint64_t deadline = now_ms() + timeout_ms;
     for (;;) {
+      if (_proxy.failed()) return false;
       wr(MT_CONN_ON_LPCTL, PCIE_LPCR_HOST_CLR_OWN);
       for (int i = 0; i < 50; i++) {
         if (owned(lpctl, rst)) return true;
+        if (_proxy.failed()) return false;
         if (now_ms() >= deadline) return false;
         plat::sleep_ms(1);
       }
@@ -420,10 +474,26 @@ bool MtkDevice::driver_own(std::string &error) {
   /* If already driver-owned (OWN_SYNC == 0 and WFSYS_RST valid), do NOT write CLR_OWN again:
    * writing redundant CLR_OWN while in ROM mode can desync the ROM's LPCTL state machine. */
   uint32_t lpctl = 0, rst = 0;
-  if (owned(lpctl, rst)) return true;
+  const bool already_owned = owned(lpctl, rst);
+  const uint32_t pm = _proxy.read32(MT_PCIE_MAC_PM);
+  log("driver own initial: PCIe_PM=" + hex32(pm) + " LPCTL=" + hex32(lpctl) +
+      " WFSYS_RST=" + hex32(rst) + " proxy_error=" + std::to_string(_proxy.error_code()));
+  if (already_owned && !_proxy.failed()) return true;
+  if (proxy_error(error)) return false;
+  if (pm == 0xffffffffu && lpctl == 0xffffffffu && rst == 0xffffffffu) {
+    error = kOffBus;
+    return false;
+  }
   if (handshake(500, lpctl, rst)) return true;
   if (off_bus()) {
     error = kOffBus;
+    return false;
+  }
+  if (proxy_error(error)) return false;
+
+  if (!allow_reset_recovery) {
+    error = "timeout waiting for driver own; recovery remains paused. ";
+    error += kRecoveryPowerCycle;
     return false;
   }
 
@@ -449,33 +519,46 @@ bool MtkDevice::driver_own(std::string &error) {
     log("driver own recovered (LPCTL=" + hex32(lpctl) + " WFSYS_RST=" + hex32(rst) + ")");
     return true;
   }
+  if (proxy_error(error)) return false;
   error = "timeout waiting for driver own (" + first + "; after recovery LPCTL=" + hex32(lpctl) +
           " WFSYS_RST=" + hex32(rst) + ")";
   return false;
 }
 
 bool MtkDevice::wfsys_reset(std::string &error) {
-  /* Exact match to upstream mt792x_wfsys_reset_default():
+  if (proxy_error(error)) return false;
+  struct Registers {
+    MtkDevice &device;
+    RegProxy &proxy;
+    uint32_t &remap;
+    bool failed() const { return proxy.failed(); }
+    void invalidate_remap() { remap = 0xffffffffu; }
+    void clear(uint32_t address, uint32_t bits) { device.clear(address, bits); }
+    void set(uint32_t address, uint32_t bits) { device.set(address, bits); }
+    bool poll_reg(uint32_t address, uint32_t mask, uint32_t want, unsigned timeout) {
+      return device.poll_reg(address, mask, want, timeout);
+    }
+    void sleep_ms(unsigned ms) { plat::sleep_ms(ms); }
+  } regs{*this, _proxy, _l1_base};
+  /* Match the timing of upstream mt792x_wfsys_reset_default():
    * toggle WFSYS_SW_RST_B and wait for WFSYS_SW_INIT_DONE + 50 ms ROM boot.
    * Do NOT write SET_OWN or redundant CLR_OWN, and do NOT poll MISC==1 (it stays 0 until FW). */
-  clear(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B);
-  plat::sleep_ms(50);
-  set(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B);
   /* 2 s, not 500 ms: an MT7921 taken back after an idle spell was still at RST=1 then (#338).
    * A card that is ready sooner is not held up. */
-  if (!poll_reg(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 2000)) {
+  if (!reset_wfsys(regs)) {
+    if (proxy_error(error)) return false;
     if (off_bus()) {
       error = kOffBus;
       return false;
     }
+    if (proxy_error(error)) return false;
     error = "timeout waiting for WFSYS_SW_INIT_DONE (RST=" + hex32(rr(MT_WFSYS_SW_RST_B)) + ")";
     return false;
   }
-  plat::sleep_ms(50);
   return true;
 }
 
-bool MtkDevice::probe(std::string &error) {
+bool MtkDevice::probe(std::string &error, bool verify_cleanup) {
   if (!_proxy.is_open()) {
     if (!_proxy.open(error)) return false;
   }
@@ -492,8 +575,42 @@ bool MtkDevice::probe(std::string &error) {
     return false;
   }
 
+  const auto check_cleanup = [&]() {
+    struct Registers {
+      RegProxy &proxy;
+      uint32_t dma = 0;
+      uint32_t dma_config() { return dma = proxy.read32(MT_WFDMA0_GLO_CFG); }
+      bool failed() const { return proxy.failed(); }
+      bool clear_close_ops() { return proxy.set_close_ops({}); }
+    } regs{_proxy};
+    const auto cleanup = verify_recovery_cleanup(regs);
+    log("recovery check: DMA=" + hex32(regs.dma) +
+        " proxy_error=" + std::to_string(_proxy.error_code()));
+    switch (cleanup) {
+    case RecoveryCleanup::Verified:
+      log("recovery check: DMA stopped and emergency close operations cleared");
+      return true;
+    case RecoveryCleanup::RegisterIo:
+      proxy_error(error);
+      return false;
+    case RecoveryCleanup::Unreadable:
+      error = "DMA state is unreadable; recovery remains paused";
+      return false;
+    case RecoveryCleanup::DmaActive:
+      error = "DMA is still enabled or busy; recovery remains paused. ";
+      error += kRecoveryPowerCycle;
+      return false;
+    case RecoveryCleanup::CloseOpsFailed:
+      error = "could not verify emergency close operation cleanup (Windows error " +
+              std::to_string(_proxy.error_code()) + ")";
+      return false;
+    }
+    return false;
+  };
   /* Take driver ownership before reading chip ID registers. */
-  if (!driver_own(error)) return false;
+  // A recovery probe must not escalate a failed handshake into reset writes
+  // before it has been able to verify that DMA stopped.
+  if (!driver_own(error, !verify_cleanup)) return false;
 
   _chip_id = l1_rr(MT_HW_CHIPID) & 0xffffu;
   // Linux mt7921/pci.c: MT7920 can report the MT7921 ID with HW_BOUND bit 7 set.
@@ -511,10 +628,15 @@ bool MtkDevice::probe(std::string &error) {
   log("MTK chip_id=" + hex32(_chip_id) + " hw_rev=" + hex32(_hw_rev) +
       " pcie_cfg_cmd=" + hex32(pcie_cmd) + " pcie_pm=" + hex32(pcie_pm));
 
+  if (proxy_error(error)) return false;
+
   if (_chip_id != 0x7922 && _chip_id != 0x7961 && _chip_id != 0x7920) {
     error = "unexpected MediaTek chip_id " + hex32(_chip_id);
     return false;
   }
+  // Firmware ownership can hide WFDMA registers. Check only after driver-own
+  // succeeds; its initial I/O and off-bus checks still gate the handshake.
+  if (verify_cleanup && !check_cleanup()) return false;
   return true;
 }
 
@@ -522,24 +644,13 @@ bool MtkDevice::probe(std::string &error) {
  * WFDMA Ring Setup & Polling
  * -------------------------------------------------------------------------- */
 bool MtkDevice::dma_disable(bool force, std::string &error) {
-  clear(MT_WFDMA0_GLO_CFG, MT_WFDMA0_GLO_CFG_TX_DMA_EN | MT_WFDMA0_GLO_CFG_RX_DMA_EN |
-                               MT_WFDMA0_GLO_CFG_CSR_DISP_BASE_PTR_CHAIN_EN |
-                               MT_WFDMA0_GLO_CFG_OMIT_TX_INFO | MT_WFDMA0_GLO_CFG_OMIT_RX_INFO |
-                               MT_WFDMA0_GLO_CFG_OMIT_RX_INFO_PFET2);
-  if (!poll_reg(MT_WFDMA0_GLO_CFG,
-                MT_WFDMA0_GLO_CFG_TX_DMA_BUSY | MT_WFDMA0_GLO_CFG_RX_DMA_BUSY, 0, 500)) {
+  if (!disable_wfdma(*this, force)) {
+    if (proxy_error(error)) return false;
     error = "WFDMA failed to go idle";
     return false;
   }
+  if (proxy_error(error)) return false;
 
-  /* Disable interrupts (we poll in user mode). */
-  wr(MT_WFDMA0_HOST_INT_ENA, 0);
-  wr(MT_PCIE_MAC_INT_ENABLE, 0);
-
-  if (force) {
-    clear(MT_WFDMA0_RST, MT_WFDMA0_RST_DMASHDL_ALL_RST | MT_WFDMA0_RST_LOGIC_RST);
-    set(MT_WFDMA0_RST, MT_WFDMA0_RST_DMASHDL_ALL_RST | MT_WFDMA0_RST_LOGIC_RST);
-  }
   _dma_running = false;
   _tx_pending_kick = false;
   return true;
@@ -655,6 +766,8 @@ void MtkDevice::program_ring(const Ring &r, bool is_rx) {
 }
 
 bool MtkDevice::dma_enable(std::string &error) {
+  // mt792x_dma_enable keeps the stop sequence's DMASHDL disable/bypass policy;
+  // it enables WFDMA below without restoring the scheduler bits.
   /* Prefetch settings for MT7921/MT7922 (mt792x_dma.c lines 265-279) */
   wr(MT_WFDMA0_RX_RING0_EXT_CTRL, prefetch_val(0x000, 0x4));
   wr(MT_WFDMA0_RX_RING2_EXT_CTRL, prefetch_val(0x040, 0x4));
@@ -766,7 +879,11 @@ bool MtkDevice::dma_init(std::string &error) {
       {MT_HIF_REMAP_L1, l1_wfsys, 1}, /* point L1 remap window to MT_WFSYS_SW_RST_B */
       {wfsys_off, WFSYS_SW_RST_B, 3}, /* hold WFSYS in reset on crash */
   };
-  _proxy.set_close_ops(close_ops);
+  if (!_proxy.set_close_ops(close_ops)) {
+    error = "could not register emergency close operations (Windows error " +
+            std::to_string(_proxy.error_code()) + ")";
+    return false;
+  }
 
   if (!dma_disable(true, error)) return false;
 
@@ -1431,8 +1548,16 @@ bool MtkDevice::open(const Options &options, std::string &error) {
   set(MT_PCIE_MAC_PM, MT_PCIE_MAC_PM_L0S_DIS);
   std::string dma_error;
   if (!dma_disable(false, dma_error)) log("note: " + dma_error + " before the subsystem reset");
+  if (!log_power_state("bring-up before WFSYS")) {
+    if (!proxy_error(error)) error = kOffBus;
+    return false;
+  }
   /* Reset WF subsystem out of any previous OS driver firmware state into clean ROM boot. */
   if (!wfsys_reset(error)) return false;
+  if (!log_power_state("bring-up after WFSYS")) {
+    if (!proxy_error(error)) error = kOffBus;
+    return false;
+  }
   if (!driver_own(error)) return false;
   if (!dma_init(error)) return false;
   if (!load_firmware(options.firmware_dir, error)) return false;
@@ -2008,7 +2133,7 @@ bool MtkDevice::start_monitor(uint8_t channel, unsigned width_mhz, const uint8_t
 }
 
 bool MtkDevice::refresh_rx_path() {
-  if (!_dma_running || !_fw_loaded || off_bus()) return false;
+  if (!_dma_running || !_fw_loaded || off_bus() || _proxy.failed()) return false;
   _rx_path_set = false;
   const bool ok = set_channel(_channel, _width_mhz);
   rx_ring_commit(_rx_data);
@@ -2026,6 +2151,7 @@ bool MtkDevice::recover_from_rx_stall(std::string &error) {
     error = kOffBus;
     return false;
   }
+  if (proxy_error(error)) return false;
   const uint8_t saved_ch = _channel;
   const unsigned saved_w = _width_mhz ? _width_mhz : 80u;
   const std::array<uint8_t, 6> saved_mac = _mac;
@@ -3647,25 +3773,38 @@ bool MtkDevice::close() {
           " MDP_DCR0=" + hex32(rr(MT_MDP_DCR0)));
     }
     std::string err;
+    log_power_state("shutdown before DMA");
     /* Nothing to halt on a card that left the bus, and no more register writes to it (#338). */
     if (off_bus()) {
       log(kOffBus);
-      _proxy.set_close_ops({});
+      clear_close_ops();
+      clean = false;
+    } else if (proxy_error(err)) {
+      log("shutdown: " + err);
       clean = false;
     } else {
       /* Stop WFDMA (including full WFDMA logic reset) and wait for TX/RX_DMA_BUSY == 0
        * BEFORE resetting WFSYS and BEFORE DmaPool32 frees any AWE physical pages (#72). */
       const bool dma_idle = dma_disable(true, err);
-      if (!dma_idle) log("shutdown: " + err);
+      if (!dma_idle) {
+        log("shutdown: " + err);
+        log("shutdown: DMA stop could not be verified");
+      }
       // Never rely on a cached remap across the WFDMA reset either.
       _l1_base = 0xffffffffu;
-      const bool reset = wfsys_reset(err);
-      if (!reset) log("shutdown: " + err);
-      clean = dma_idle && reset;
-      if (reset) {
-        /* Chip is cleanly halted and back in ROM-ready state; clear crash-only close_ops
-         * so RpEvtFileCleanup does not re-assert WFSYS reset on normal handle close. */
-        _proxy.set_close_ops({});
+      const bool can_reset = log_power_state("shutdown after DMA");
+      const bool attempted_reset = dma_idle && can_reset;
+      const bool reset = attempted_reset && wfsys_reset(err);
+      if (!reset && attempted_reset) log("shutdown: " + err);
+      _l1_base = 0xffffffffu;
+      const bool responsive = can_reset && log_power_state(
+          attempted_reset ? "shutdown after WFSYS" : "shutdown without WFSYS");
+      clean = dma_idle && reset && responsive;
+      if (reset || (!responsive && !_proxy.failed())) {
+        /* A completed reset or verified off-bus samples (including a card lost
+         * during reset) make replay unnecessary. Keep the emergency operations
+         * armed when DMA or register I/O is still uncertain. */
+        if (!clear_close_ops()) clean = false;
       }
     }
   }

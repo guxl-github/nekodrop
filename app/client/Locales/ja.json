@@ -416,6 +416,8 @@
   "set.folder": "受け取ったファイルを保存する",
   "set.accentHint": "ボタン、スイッチ、レーダー",
   "set.startup": "Windows にサインインするとスタートします。",
+  "set.quitOnHomeClose": "ホームパネルを閉じたときに終了",
+  "set.quitOnHomeCloseHint": "閉じるボタンまたは Alt+F4 でバックグラウンド共有が停止し、転送が中断されます。パネルを隠すには、パネルの外側をクリックしてください。",
   "set.hotkey": "グローバルショートカット",
   "set.hotkeyRecordTip": "クリックして、新しいキーを押す(Ctrl、Alt、Shift、Win、Escがキャンセル)",
   "set.hotkeyPress": "キーを押す...",

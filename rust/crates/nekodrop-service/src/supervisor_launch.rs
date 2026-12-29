@@ -61,9 +61,9 @@ impl Supervisor {
             (s.rt.card.clone(), s.traits(), generation)
         };
         self.publish();
-        let (clean, off_bus) = self.stop_radio(traits, generation, epoch);
-        if off_bus {
-            return Err(OFF_BUS_DETAIL.into());
+        let (clean, needs_recovery) = self.stop_radio(traits, generation, epoch);
+        if needs_recovery {
+            return Err(CARD_RECOVERY_DETAIL.into());
         }
         if !clean && traits.finish_scan_before_stop {
             // hand_back stops again, finds no radio left, and must still know (#474).

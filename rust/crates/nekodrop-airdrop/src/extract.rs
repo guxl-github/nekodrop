@@ -474,6 +474,34 @@ mod tests {
     }
 
     #[test]
+    fn live_photo_with_dotted_stem_uses_one_free_number_for_both_files() {
+        let dir = scratch("dotted-live");
+        std::fs::write(dir.join("trip.01.jpg"), b"old photo").unwrap();
+        std::fs::write(dir.join("trip.01-1.MOV"), b"old video").unwrap();
+        let mut w = Writer::new();
+        let mut archive = Vec::new();
+        for (ext, byte) in [("HEIC", b'p'), ("MOV", b'v')] {
+            let path = format!("./trip.01.pvt/trip.01.{ext}");
+            w.member(&mut archive, &path, cpio::FILE_MODE, 1, 0).unwrap();
+            archive.push(byte);
+        }
+        w.finish(&mut archive).unwrap();
+        let mut body = Vec::new();
+        let mut encoder = Encoder::new();
+        encoder.push(&archive, &mut body);
+        encoder.finish(&mut body);
+        let mut x = Extractor::new(&dir, 1 << 30, true);
+        x.feed(&body).unwrap();
+        let stored = x.finish().unwrap();
+        assert_eq!(std::fs::read(dir.join("trip.01.jpg")).unwrap(), b"old photo");
+        assert_eq!(std::fs::read(dir.join("trip.01-1.MOV")).unwrap(), b"old video");
+        assert_eq!(live_photos(&stored), [["trip.01-2.HEIC", "trip.01-2.MOV"]]);
+        assert_eq!(std::fs::read(dir.join("trip.01-2.HEIC")).unwrap(), b"p");
+        assert_eq!(std::fs::read(dir.join("trip.01-2.MOV")).unwrap(), b"v");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn stores_and_pairs() {
         let dir = scratch("cpio");
         let mut w = Writer::new();

@@ -44,8 +44,7 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// One non-hidden filesystem component from sender-controlled text.
-pub fn safe_name(name: &str, fallback: &str) -> String {
+fn clean_leaf(name: &str) -> String {
     let replaced = name.replace('\\', "/");
     let leaf = replaced.rsplit('/').next().unwrap_or("");
     let leaf: String = leaf.nfc().collect();
@@ -56,12 +55,39 @@ pub fn safe_name(name: &str, fallback: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .trim_end_matches(['.', ' ']);
-    let (stem, ext) = split_ext(cleaned);
-    let mut stem = stem.to_string();
-    let first = stem.split('.').next().unwrap_or("");
+    let first = cleaned.split('.').next().unwrap_or("");
     if device_name().is_match(first) {
-        stem.insert(0, '_');
+        format!("_{cleaned}")
+    } else {
+        cleaned.to_owned()
     }
+}
+
+/// A host and URL path form one stem, even when they contain dots.
+pub(crate) fn shortcut_name(label: &str) -> String {
+    let mut stem = clean_leaf(label);
+    let budget = MAX_NAME_UNITS - format!("-{}.url", MAX_NAME_ATTEMPTS - 1).len();
+    let mut units = 0;
+    for (i, ch) in stem.char_indices() {
+        units += ch.len_utf16();
+        if units > budget {
+            stem.truncate(i);
+            break;
+        }
+    }
+    let stem = stem.trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        "link.url".into()
+    } else {
+        format!("{stem}.url")
+    }
+}
+
+/// One non-hidden filesystem component from sender-controlled text.
+pub fn safe_name(name: &str, fallback: &str) -> String {
+    let cleaned = clean_leaf(name);
+    let (stem, ext) = split_ext(&cleaned);
+    let mut stem = stem.to_string();
     while utf16_len(&stem) + utf16_len(ext) > MAX_NAME_UNITS && !stem.is_empty() {
         stem.pop();
     }

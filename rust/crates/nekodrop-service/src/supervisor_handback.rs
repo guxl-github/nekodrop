@@ -97,7 +97,7 @@ impl Supervisor {
                 generation,
             )
         };
-        let (stopped, off_bus) = self.stop_radio(traits, generation, epoch);
+        let (stopped, needs_recovery) = self.stop_radio(traits, generation, epoch);
         let reset = {
             let mut s = self.lock();
             s.rt.unclean |= !stopped && traits.finish_scan_before_stop;
@@ -116,8 +116,8 @@ impl Supervisor {
                 Err(e) => self.log(&e),
             }
         }
-        if off_bus {
-            return Err(OFF_BUS_DETAIL.into());
+        if needs_recovery {
+            return Err(CARD_RECOVERY_DETAIL.into());
         }
         let selected_card = card.is_some();
         if let Some(c) = card.or_else(|| self.hw.find(None)) {

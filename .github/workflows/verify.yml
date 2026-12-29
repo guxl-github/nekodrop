@@ -64,6 +64,8 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -73,6 +75,20 @@ jobs:
           ./dev.ps1 test
           python -X utf8 scripts/card_docs.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check the Inno finish page on component failure
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          git diff --quiet HEAD^1 HEAD -- installer/nekodrop.iss scripts/test-setup-finish.py
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          python scripts/test-setup-finish.py $iscc
 
   version-and-changelog:
     runs-on: ubuntu-latest

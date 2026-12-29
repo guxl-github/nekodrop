@@ -52,6 +52,8 @@ pub fn analysis(s: &Value) -> Value {
         .iter()
         .find(|e| {
             e["source"] == trace[1]
+                // Discovery can probe a different peer while a transfer is running.
+                && !e["signal"].as_str().is_some_and(|tag| tag.starts_with("discover_"))
                 && e.get("near_trace_ms")
                     .unwrap_or(&e["unix_ms"])
                     .as_u64()
@@ -313,10 +315,18 @@ pub fn render(s: &Value) -> String {
     let _=writeln!(out,"|nekodrop|{}|\n|Windows Build|{}.{}|\n|无线网卡|{} · {}|\n|模式 / 信道|{} / {}|\n|在线协议|{}|\n|近 10 分钟分类事件|{} 条（采集范围内）|\n",
     cell(&s["version"]),cell(&os["CurrentBuildNumber"]),cell(&os["UBR"]),cell(&radio["card"]),cell(&radio["hardwareId"]),
     cell(radio.get("effectiveMode").filter(|v|!v.is_null()).unwrap_or(&radio["mode"])),cell(&radio["channel"]),online,cell(&s["log_window"]["events_10m"]));
+    let evidence = &s["radio_evidence"];
+    let radio_rows = crate::radio::report_rows(evidence);
+    if evidence.is_object() {
+        let count = |kind: &str| radio_rows.iter().filter(|p| p["kind"] == kind).count();
+        let _ = writeln!(out, "**无线时间线**（见 07A / 07B，按列出的记录计）：接收重启尝试 {}，重置开始 {}，重置成功 {}，重置失败 {}；AirDrop 对端出现 {}，消失 {}。\n",
+            count("rx_rearm"), count("rx_reset"), count("rx_recovered"),
+            count("rx_recovery_failed"), count("peer"), count("peer_gone"));
+    }
     if bluetooth_failed_start(s) {
         out.push_str("**蓝牙**：至少一个 USB 蓝牙控制器启动失败（Code 10）。Wi-Fi 可能仍正常。详见第 05 节；若有多张网卡，请核对实际使用的蓝牙控制器。\n\n");
     }
-    out.push_str("null 或缺项表示未取得；false 表示否。unix_ms 为 Unix 毫秒，age_s 为相对采集时间的秒数。事件由新到旧。\n");
+    out.push_str("null 或缺项表示未取得；false 表示否。unix_ms 为 Unix 毫秒，age_s 为相对采集时间的秒数。日志由新到旧，无线时间线按观测顺序。\n");
     let at = s["unix_ms"].as_u64();
     let age = |t: &Value| {
         t.as_u64()
@@ -357,6 +367,7 @@ pub fn render(s: &Value) -> String {
             "events",
             "events_10m",
             "groups_omitted",
+            "detail_omitted",
         ],
     );
     section(
@@ -473,6 +484,19 @@ pub fn render(s: &Value) -> String {
             ],
         ),
     );
+    if evidence.is_object() {
+        out.push_str("\n## 07A · 无线收发与设备发现时间线（由早到晚，客户端观测时间）\n\n");
+        let count = |key: &str| evidence[key].as_u64().unwrap_or(0);
+        let _ = writeln!(out, "最近 60 分钟，本次会话内；列出 {} 条。窗口内因篇幅省略：计数采样 {}，无线状态 {}，发现事件 {}。容量截断：{}。\n",
+            radio_rows.len(), count("samples_omitted"), count("transitions_omitted"),
+            count("discovery_omitted"), evidence["capacity_truncated"].as_bool().unwrap_or(false));
+        out.push_str("rx / tx 为网卡计数，awdl 为对端数及收发计数，sta 为联网侧计数。累计值不是新增错误数，重启后可能归零。rx_rearm 表示尝试恢复接收，rx_reset 表示开始重置，rx_recovered 仅表示重置流程成功，不代表已重新发现设备。discover_local_block 表示本机拒绝访问，discover_refused 表示连接被拒绝，discover_timeout 表示等候应答超时。looking 的开关用 1 / 0 表示开 / 关。\n");
+        if !radio_rows.iter().any(|row| matches!(row["kind"].as_str(), Some("rx" | "tx" | "awdl" | "sta"))) {
+            out.push_str("\n本窗口没有采集到无线计数，不能据此判断收发为零。\n");
+        }
+        section(&mut out, "07B · 原始计数及逐次事件 / radio_evidence.timeline",
+                &Value::Array(radio_rows));
+    }
     let mut buffers = s["buffers"].clone();
     if let Some(skipped) = s.get("inactive_defaults_omitted") {
         if buffers.is_object() {
@@ -496,7 +520,7 @@ pub fn render(s: &Value) -> String {
     }
     section(
         &mut out,
-        "09 · 传输阶段 / TransferTrace [unix_ms, protocol, stage, bytes, total, age_s]（最多 32 条）",
+        "09 · 协议启动及传输阶段（started 是协议启动，不代表已发起传输） / TransferTrace [unix_ms, protocol, stage, bytes, total, age_s]（最多 32 条）",
         &Value::Array(stages),
     );
     for (key, label, keys, limit) in [
@@ -564,6 +588,16 @@ pub fn render(s: &Value) -> String {
             }
         }
         section(&mut out, label, &Value::Array(selected));
+        if key == "recent_diagnostics" {
+            if let Some(events) = s["recent_events"].as_array() {
+                let rows = events.iter().take(96).map(|event| {
+                    let mut row = select(event, &["unix_ms","source","event","category","code","signal"]);
+                    row["age_s"] = json!(age(&event["unix_ms"]));
+                    row
+                }).collect();
+                section(&mut out, "10A · 逐条分类事件（不合并，最近 96 条；省略数量见 01 的 detail_omitted）", &Value::Array(rows));
+            }
+        }
     }
     out
 }
@@ -768,6 +802,16 @@ mod tests {
         }
         assert!(!t.contains("secret"));
     }
+    #[test]
+    fn nearby_discovery_is_not_file_access_or_transfer_timeout() {
+        let mut s = json!({"unix_ms":3000,"trace":[[2000,"airdrop","failed",0,10]],
+            "recent_diagnostics":[{"unix_ms":1980,"source":"airdrop","signal":"discover_local_block","category":"permission"},
+                {"unix_ms":1900,"source":"airdrop","signal":"discover_timeout","category":"timeout"}]});
+        assert_eq!(analysis(&s)["observed"], "发送失败");
+        s["recent_diagnostics"][0]["signal"] = json!("AccessDenied");
+        assert_eq!(analysis(&s)["assessment"], "文件访问可能被拒绝");
+    }
+
     #[test]
     fn correlate_by_protocol_and_time() {
         let mut s = json!({"unix_ms":800000,"trace":[[799000,"airdrop","failed",0,5]],

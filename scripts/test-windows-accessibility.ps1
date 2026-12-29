@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Exe,[ValidateSet("offer","keyboard","settings")][string]$Mode="offer",[string]$CaptureDir="")
+param([Parameter(Mandatory=$true)][string]$Exe,[ValidateSet("offer","keyboard","settings","wifi")][string]$Mode="offer",[string]$CaptureDir="")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 if ($Mode -eq 'offer') {
@@ -13,6 +13,7 @@ if ($Mode -eq 'offer') {
 $env:LOCALAPPDATA="$env:RUNNER_TEMP/nekodrop-uia"
 $env:APPDATA=$env:LOCALAPPDATA
 $argsList = '--snapshot --one-peer --locale=en'
+if ($Mode -eq 'wifi') { $argsList = '--snapshot --wifi --locale=zh-Hant' }
 if ($Mode -eq 'settings') { $argsList += ' --mcp-page --mcp-active' }
 $proc=Start-Process -FilePath $Exe -ArgumentList $argsList -PassThru
 try {
@@ -26,7 +27,8 @@ try {
         $all=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
         $access=$all | Where-Object { $_.Current.AutomationId -eq 'control-91201' } | Select-Object -First 1
         $decline=$all | Where-Object { $_.Current.AutomationId -eq 'control-6000' } | Select-Object -First 1
-    } until (($Mode -eq 'settings' -and $access) -or ($Mode -ne 'settings' -and $decline) -or (Get-Date) -gt $until)
+        $wifi = $all | Where-Object { $_.Current.AutomationId -eq 'control-10002' } | Select-Object -First 1
+    } until (($Mode -eq 'settings' -and $access) -or ($Mode -eq 'wifi' -and $wifi) -or ($Mode -in 'offer','keyboard' -and $decline) -or (Get-Date) -gt $until)
     if (!$root) { throw "Demo window did not open" }
     if ($CaptureDir) {
         Start-Sleep -Milliseconds 500
@@ -58,6 +60,37 @@ public static class DemoCapture {
     "nodes=$($all.Count)"
     foreach ($node in $all) {
         "$($node.Current.ControlType.ProgrammaticName) $($node.Current.Name) kb=$($node.Current.IsKeyboardFocusable) id=$($node.Current.AutomationId)"
+    }
+    if ($Mode -eq 'wifi') {
+        $words = Get-Content -LiteralPath "$PSScriptRoot/../app/client/Locales/zh-Hant.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+        function CheckNetwork($nodes, $id, $ssid, $action) {
+            $control = $nodes | Where-Object { $_.Current.AutomationId -eq "control-$id" } | Select-Object -First 1
+            if (!$control -or !$control.Current.IsKeyboardFocusable -or
+                !$control.Current.Name.StartsWith($ssid) -or !$control.Current.Name.Contains($words.$action)) {
+                throw "Missing $ssid / $action on control-$id"
+            }
+        }
+        CheckNetwork $all 934 'Office-5G' 'wifi.disconnect'
+        CheckNetwork $all 10001 'Home-WiFi' 'wifi.connect'
+        CheckNetwork $all 10002 'Guest-5G' 'wifi.connect'
+        CheckNetwork $all 10003 'CoffeeShop-Free' 'wifi.connect'
+        CheckNetwork $all 12001 'Home-WiFi' 'wifi.autoConnect'
+        CheckNetwork $all 14001 'Home-WiFi' 'wifi.forget'
+        CheckNetwork $all 20001 'Home-WiFi' 'wifi.connect'
+        $wifi.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $until = (Get-Date).AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 350
+            $after = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            $password = $after | Where-Object { $_.Current.IsPassword -and $_.Current.Name.StartsWith('Guest-5G') } | Select-Object -First 1
+        } until ($password -or (Get-Date) -gt $until)
+        $after | Where-Object { $_.Current.IsPassword -or $_.Current.AutomationId -in 'control-16002','control-18002' } |
+            ForEach-Object { "expanded: $($_.Current.Name) protected=$($_.Current.IsPassword) id=$($_.Current.AutomationId)" }
+        if (!$password -or !$password.Current.Name.Contains($words.'wifi.password')) { throw 'Missing network name on protected field' }
+        CheckNetwork $after 16002 'Guest-5G' 'wifi.connect'
+        CheckNetwork $after 18002 'Guest-5G' 'wifi.autoConnect'
+        "PASS: zh-Hant Wi-Fi controls and protected field identify their networks via UI Automation"
+        return
     }
     if ($Mode -eq 'settings') {
         if (!$access -or !$access.Current.Name -or !$access.Current.IsKeyboardFocusable) { throw 'Missing write toggle' }

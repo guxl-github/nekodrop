@@ -117,9 +117,16 @@ bool select_proxy_candidate(std::span<const ProxyCandidate> candidates,
 
 RegProxy::~RegProxy() { close(); }
 
+bool RegProxy::fail(uint32_t error) {
+  if (!_failed) _error_code = error;
+  _failed = true;
+  SetLastError(error);
+  return false;
+}
+
 void RegProxy::close() {
   if (!_handle) return;
-  if (!CloseHandle(reinterpret_cast<HANDLE>(_handle))) _failed = true;
+  if (!CloseHandle(reinterpret_cast<HANDLE>(_handle))) fail(GetLastError());
   _handle = nullptr;
 }
 
@@ -133,6 +140,7 @@ bool RegProxy::open(std::string &error, uint16_t expect_vendor, uint16_t expect_
   _subsystem_vendor = 0;
   _bar_len = 0;
   _failed = false;
+  _error_code = 0;
   error.clear();
 
   const GUID *iface = &GUID_DEVINTERFACE_WINAWDL_REGPROXY;
@@ -243,27 +251,20 @@ bool RegProxy::open(std::string &error, uint16_t expect_vendor, uint16_t expect_
 
 bool RegProxy::batch_raw(std::span<REGPROXY_OP> ops) {
   if (!_handle) {
-    _failed = true;
-    SetLastError(ERROR_INVALID_HANDLE);
-    return false;
+    return fail(ERROR_INVALID_HANDLE);
   }
   if (ops.empty() || ops.size() > REGPROXY_MAX_OPS ||
       ops.size_bytes() > (std::numeric_limits<DWORD>::max)()) {
-    _failed = true;
-    SetLastError(ERROR_INVALID_PARAMETER);
-    return false;
+    return fail(ERROR_INVALID_PARAMETER);
   }
   const DWORD bytes = static_cast<DWORD>(ops.size_bytes());
   DWORD returned = 0;
   if (!DeviceIoControl(reinterpret_cast<HANDLE>(_handle), IOCTL_REGPROXY_BATCH,
                        ops.data(), bytes, ops.data(), bytes, &returned, nullptr)) {
-    _failed = true;
-    return false;
+    return fail(GetLastError());
   }
   if (returned != bytes) {
-    _failed = true;
-    SetLastError(ERROR_BAD_LENGTH);
-    return false;
+    return fail(ERROR_BAD_LENGTH);
   }
   return true;
 }
@@ -328,10 +329,10 @@ void RegProxy::set_bits(uint32_t off, uint32_t bits) { (void)set32(off, bits); }
 void RegProxy::clear_bits(uint32_t off, uint32_t bits) { (void)clear32(off, bits); }
 
 bool RegProxy::set_close_ops_raw(std::span<const REGPROXY_OP> ops) {
-  if (!_handle || ops.size() > REGPROXY_MAX_CLOSE_OPS ||
+  if (!_handle) return fail(ERROR_INVALID_HANDLE);
+  if (ops.size() > REGPROXY_MAX_CLOSE_OPS ||
       ops.size_bytes() > (std::numeric_limits<DWORD>::max)()) {
-    _failed = true;
-    return false;
+    return fail(ERROR_INVALID_PARAMETER);
   }
   const size_t nbytes = ops.size_bytes();
   _close_wire.resize(nbytes);
@@ -340,8 +341,7 @@ bool RegProxy::set_close_ops_raw(std::span<const REGPROXY_OP> ops) {
   if (!DeviceIoControl(reinterpret_cast<HANDLE>(_handle), IOCTL_REGPROXY_SET_CLOSE_OPS,
                        nbytes > 0 ? _close_wire.data() : nullptr,
                        static_cast<DWORD>(nbytes), nullptr, 0, &returned, nullptr)) {
-    _failed = true;
-    return false;
+    return fail(GetLastError());
   }
   return true;
 }

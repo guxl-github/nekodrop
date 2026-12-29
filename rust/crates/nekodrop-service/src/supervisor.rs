@@ -9,7 +9,7 @@
 use crate::awdl_policy::{AwdlChannelPolicy, RxDeafDetector, TxStallDetector};
 use crate::card_catalog::{builtin_profiles, AdapterCapabilities, AdapterProfile};
 use crate::config::{NetMode, ServiceConfig};
-use crate::control_parser::{parse_radio_line, RadioControlEvent};
+use crate::control_parser::{parse_radio_line, requires_card_recovery, RadioControlEvent};
 use crate::passive_wake_gate::PassiveWakeGate;
 use crate::radio_backends;
 use crate::radio_plugin_host::RadioPluginHost;
@@ -28,6 +28,7 @@ pub enum RadioState {
 }
 
 const OFF_BUS_DETAIL: &str = "The Wi-Fi card stopped responding (it is off the PCIe bus). Shut the PC down, unplug its power for a minute, then start it again.";
+const CARD_RECOVERY_DETAIL: &str = "Wi-Fi radio startup and driver switching are paused because the card's recovery could not be verified. Shut the PC down, unplug its power for a minute, then start it again.";
 
 impl RadioState {
     pub fn as_str(self) -> &'static str {
@@ -819,30 +820,30 @@ impl Supervisor {
     // final output here, before tick discards it as stale or a vendor bind can run.
     fn stop_radio(&self, traits: ChipTraits, generation: u64, epoch: u64) -> (bool, bool) {
         let clean = self.hw.stop(traits, false);
-        let mut off_bus = false;
+        let mut needs_recovery = false;
         for output in self.hw.output() {
             if output.generation != generation {
                 continue;
             }
             if output.radio {
-                off_bus |= parse_radio_line(&output.line).iter().any(|event| {
-                    matches!(event, RadioControlEvent::Fault { kind, .. } if kind == "off_bus")
+                needs_recovery |= parse_radio_line(&output.line).iter().any(|event| {
+                    matches!(event, RadioControlEvent::Fault { kind, .. } if requires_card_recovery(kind))
                 });
             }
             self.log(&format!(
                 "{}: {}", if output.radio { "radio" } else { "awdld" }, output.line,
             ));
         }
-        if off_bus {
+        if needs_recovery {
             let mut s = self.lock();
-            // The hardware fault survives cancellation; only this operation's hold is scoped.
+            // An offline or unverifiable card survives cancellation; only this operation's hold is scoped.
             s.config.card_off_bus = true;
             if s.rt.epoch == epoch {
                 s.rt.hold = true;
             }
             self.save(&s);
         }
-        (clean && !off_bus, off_bus)
+        (clean && !needs_recovery, needs_recovery)
     }
 
     // A previous stop (including a superseded one) may have found a physical fault.

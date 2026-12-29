@@ -416,6 +416,8 @@
   "set.folder": "수신된 파일을 저장하여",
   "set.accentHint": "버튼, 스위치 및 레이더",
   "set.startup": "윈도우에 가입할 때 시작합니다.",
+  "set.quitOnHomeClose": "홈 패널을 닫을 때 앱 종료",
+  "set.quitOnHomeCloseHint": "닫기 버튼을 누르거나 Alt+F4를 누르면 백그라운드 공유가 중지되고 전송이 중단됩니다. 패널을 숨기려면 패널 바깥쪽을 클릭하세요.",
   "set.hotkey": "전역 단축키",
   "set.hotkeyRecordTip": "클릭한 다음 새 열쇠를 누르십시오 (Ctrl, Alt, Shift 또는 Win; Esc 취소)",
   "set.hotkeyPress": "열쇠를 눌러...",

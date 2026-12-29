@@ -416,6 +416,8 @@
   "set.folder": "Réserver les fichiers reçus à",
   "set.accentHint": "Boutons, échangeurs et radar",
   "set.startup": "Commencez quand je vous connecte à Windows",
+  "set.quitOnHomeClose": "Quitter à la fermeture du panneau d’accueil",
+  "set.quitOnHomeCloseHint": "La croix et Alt+F4 arrêtent le partage en arrière-plan et interrompent les transferts. Cliquez en dehors du panneau pour le masquer.",
   "set.hotkey": "Raccourci global",
   "set.hotkeyRecordTip": "Cliquez, puis appuyez sur les nouvelles clés (avec Ctrl, Alt, Shift ou Win; Esc annule)",
   "set.hotkeyPress": "Appuyez sur les clés...",

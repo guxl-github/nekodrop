@@ -132,7 +132,8 @@ pub struct ServiceConfig {
     pub quick_release_ondemand: bool,
     /// Seconds without AirDrop use before on-demand mode gives the card back.
     pub idle_seconds: i32,
-    /// The card was last seen off the PCIe bus; handing it back could freeze Windows.
+    /// The card was offline or its register I/O / cleanup could not be verified.
+    /// Keep the persisted key for compatibility; recovery must precede driver switching.
     pub card_off_bus: bool,
     /// Developer switch: allow unsigned local NPP-Radio v1 plugins.
     pub allow_unsigned_local_radio_plugins: bool,

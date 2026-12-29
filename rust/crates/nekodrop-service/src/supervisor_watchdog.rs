@@ -579,7 +579,7 @@ impl Supervisor {
                 }
                 Fault { kind, detail } => {
                     let mut msg = detail.clone();
-                    if kind == "off_bus" {
+                    if requires_card_recovery(&kind) {
                         s.config.card_off_bus = true;
                         save = true;
                         s.rt.hold = true
@@ -702,11 +702,14 @@ impl Supervisor {
                 {
                     if output.radio
                         && parse_radio_line(&output.line).iter().any(
-                            |v| matches!(v,RadioControlEvent::Fault{kind,..} if kind=="off_bus"),
+                            |v| matches!(v,RadioControlEvent::Fault{kind,..} if requires_card_recovery(kind)),
                         )
                     {
                         s.config.card_off_bus = true;
-                        self.save(&s)
+                        s.rt.hold = true;
+                        self.save(&s);
+                        drop(s);
+                        self.log(&format!("radio: {}", output.line));
                     }
                     continue;
                 }

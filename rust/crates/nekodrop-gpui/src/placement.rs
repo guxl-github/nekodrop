@@ -554,6 +554,25 @@ impl Ui {
         }).detach();
     }
 
+    pub(super) fn quits_on_close(&self) -> bool {
+        self.page == Main && self.nav.tab.is_none() && self.state.quit_on_home_close
+            && self.shell_events.is_some()
+    }
+
+    // Let the tray stop its native host before GPUI exits and the live
+    // thread sends client-quit to hand the radio back to Windows.
+    pub(super) fn request_home_quit(&self) -> bool {
+        self.quits_on_close() && self.shell_events.as_ref().is_some_and(|tx| {
+            tx.send(nekodrop_win_shell::contract::ShellEvent::TrayQuit).is_ok()
+        })
+    }
+
+    pub(super) fn explicit_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.request_home_quit() {
+            self.close_panel(w, cx);
+        }
+    }
+
     pub fn close_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.flush_editor(cx);
         if self.page != Main || self.still {
@@ -605,6 +624,29 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::{PixelRect, fluent, layout};
+    #[test]
+    fn only_opted_in_home_close_requests_tray_quit() {
+        use crate::{Main, Send, Ui};
+        use nekodrop_win_shell::contract::ShellEvent;
+        let mut ui = Ui::new(&["qa".into(), "--demo".into()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        ui.shell_events = Some(tx);
+        ui.page = Main;
+        assert!(!ui.request_home_quit());
+        ui.state.quit_on_home_close = true;
+        ui.nav.tab = Some(0);
+        assert!(!ui.request_home_quit());
+        ui.nav.tab = None;
+        ui.page = Send;
+        assert!(!ui.request_home_quit());
+        assert!(rx.try_recv().is_err());
+        ui.page = Main;
+        assert!(ui.request_home_quit());
+        assert!(matches!(rx.try_recv(), Ok(ShellEvent::TrayQuit)));
+        drop(rx);
+        assert!(!ui.request_home_quit());
+    }
+
     #[test]
     fn dock_all_edges_negative_monitor_and_short_displays() {
         let a = PixelRect {

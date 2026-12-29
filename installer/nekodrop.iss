@@ -3,7 +3,7 @@
 ; needed), the user-mode radios, awdld + Wintun, the native Rust AirDrop engine
 ; (nekodrop-airdrop.exe), native Rust protocol workers, the register-proxy
 ; driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "3.8.3"
+#define AppVersion "3.8.5"
 
 [Setup]
 AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}
@@ -182,6 +182,13 @@ end;
 function ShouldLaunchClient: Boolean;
 begin
   Result := not InstallFailed and (not ServiceDisabled or LanShareOnlyInstall);
+end;
+
+// install.ps1 runs in ssPostInstall, after Inno has copied the staging files.
+// On failure the error dialog is the final result, not a success page (#845).
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpFinished) and InstallFailed;
 end;
 
 function GetCustomSetupExitCode: Integer;

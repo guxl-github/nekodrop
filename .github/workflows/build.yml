@@ -198,7 +198,7 @@ jobs:
       - name: Windows accessibility smoke test
         shell: pwsh
         run: |
-          foreach ($mode in 'offer','keyboard','settings') {
+          foreach ($mode in 'offer','keyboard','settings','wifi') {
             powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File ./scripts/test-windows-accessibility.ps1 -Exe ./rust/target/release/nekodrop-gpui.exe -Mode $mode
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

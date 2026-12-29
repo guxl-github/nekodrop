@@ -45,9 +45,10 @@ inline bool chip_uses_long_tx_amsdu(uint32_t chip_id) {
   return chip_id == 0x7961u;
 }
 
-/* RX frames later than the reorder window's 40 ms wait still go up (RxBaReorder). */
+/* Preserve the original queue age and accept each explicitly skipped
+ * sequence once when it arrives late. Do not change the MT7920 policy. */
 inline bool chip_uses_late_rx_delivery(uint32_t chip_id) {
-  return chip_id == 0x7961u;
+  return chip_id == 0x7961u || chip_id == 0x7922u;
 }
 
 /* The radio follows an iPhone between two channels (awdl_follow.h). */

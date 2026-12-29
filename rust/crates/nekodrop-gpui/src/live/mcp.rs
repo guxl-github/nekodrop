@@ -38,6 +38,7 @@ pub(super) struct Access {
     dropped: u64,
     audit: std::collections::VecDeque<Value>,
     logs: std::collections::VecDeque<query::Log>,
+    radio_evidence: nekodrop_mcp::radio::Evidence,
     log_start: Option<u64>,
     evicted: Option<u64>,
     samples: std::collections::VecDeque<Value>,
@@ -178,6 +179,7 @@ impl Access {
             self.samples.clear();
             self.audit.clear();
             self.logs.clear();
+            self.radio_evidence = Default::default();
             self.evicted = None;
             self.log_start = None;
             self.undo = None;
@@ -303,7 +305,7 @@ impl Access {
                     return Err("invalid_request");
                 }
                 let mut data = json!({"version":nekodrop_core::APP_VERSION,"online":s.online,
-                "active_protocols":s.protocols.iter().filter(|p|matches!(p.as_str(),"airdrop"|"mta"|"xiaomi"|"xiaomi-lyra"|"huaweishare"|"quickshare"|"localsend")).collect::<Vec<_>>(),
+                "active_protocols":s.protocols.iter().filter(|p|matches!(p.as_str(),"airdrop"|"mta"|"mtav1"|"xiaomi"|"xiaomi-lyra"|"huaweishare"|"quickshare"|"localsend")).collect::<Vec<_>>(),
                 "device_count":s.devices.len(),"service_connected":d.core.service_link().is_some_and(|l|l.is_connected()),
                 "error_present":!s.error.is_empty(),"radio":radio(&s.wifi),
                 "show_transfer_speed":settings.show_transfer_speed,"write":write,
@@ -313,7 +315,7 @@ impl Access {
                     return Ok(data);
                 }
                 data["windows_evidence"] = req["windows_evidence"].clone();
-                data["protocols"] = d.core.protocol_evidence(&nekodrop_transfer::tuning::PROTOCOLS, &settings);
+                data["protocols"] = d.core.protocol_evidence(&["airdrop","localsend","quickshare","mta","mtav1","xiaomi","xiaomi-lyra","huaweishare"], &settings);
                 let runtime = d.core.status();
                 data["runtime"] = json!({"settingsLoaded":runtime["settingsLoaded"],
                     "plugins":runtime["plugins"],"brokenPlugins":runtime["brokenPlugins"],

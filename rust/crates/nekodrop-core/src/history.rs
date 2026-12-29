@@ -166,8 +166,21 @@ impl TransferHistory {
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
+        let read_text = |limit: u64| -> Option<String> {
+            use std::io::Read;
+            if meta.len() > limit {
+                return None;
+            }
+            // Keep the read bounded even if the file grows after metadata().
+            let mut bytes = Vec::new();
+            fs::File::open(path).ok()?.take(limit + 1).read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 > limit {
+                return None;
+            }
+            crate::media_and_folders::decode_text_with_bom(&bytes)
+        };
         if ext == "url" {
-            let Ok(text) = fs::read_to_string(path) else {
+            let Some(text) = read_text(256 * 1024) else {
                 return String::new();
             };
             for line in text.lines() {
@@ -196,8 +209,8 @@ impl TransferHistory {
                     }
                 }
             }
-        } else if ext == "txt" && meta.len() <= 4096 {
-            let Ok(text) = fs::read_to_string(path) else {
+        } else if ext == "txt" {
+            let Some(text) = read_text(4096) else {
                 return String::new();
             };
             let url = text.trim_start_matches('\u{feff}').trim();
@@ -343,6 +356,67 @@ mod tests {
         ] {
             fs::write(&file, format!("<plist><dict><key>Other</key><string>https://example.org/other</string>{value}</dict></plist>")).unwrap();
             assert_eq!(TransferHistory::try_read_url_file(&file), expected);
+        }
+    }
+
+    #[test]
+    fn received_unicode_links_match_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://example.org/中文?q=1&lang=zh";
+        for (name, text) in [
+            ("link.URL", format!("[InternetShortcut]\r\nURL={url}\r\n")),
+            ("link.txt", format!(" {url}\r\n")),
+        ] {
+            let path = dir.path().join(name);
+            let bom_text = format!("\u{feff}{text}");
+            for bytes in [
+                text.as_bytes().to_vec(),
+                bom_text.as_bytes().to_vec(),
+                bom_text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                bom_text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            ] {
+                fs::write(&path, bytes).unwrap();
+                assert_eq!(TransferHistory::try_read_url_file(&path), url, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn received_unicode_links_reject_invalid_or_oversized_input() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("link.url", "URL=file:///C:/example"),
+            ("link.txt", "https://example.org/ 后记"),
+            ("link.txt", "https://a.example/\r\nhttps://b.example/"),
+        ] {
+            let path = dir.path().join(name);
+            let bytes: Vec<_> = format!("\u{feff}{text}").encode_utf16()
+                .flat_map(u16::to_le_bytes).collect();
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&path), "");
+        }
+        for (name, prefix, limit) in [("link.url", "URL=", 256 * 1024), ("link.txt", "", 4096)] {
+            let path = dir.path().join(name);
+            let mut bytes: Vec<_> = format!("\u{feff}{prefix}https://example.org/")
+                .encode_utf16().flat_map(u16::to_le_bytes).collect();
+            bytes.push(b'x');
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&path), "");
+
+            // Valid UTF-16 at the byte limit and one full code unit over it.
+            bytes.pop();
+            while bytes.len() < limit {
+                bytes.extend_from_slice(&[b' ', 0]);
+            }
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&path), "https://example.org/");
+            bytes.extend_from_slice(&[b' ', 0]);
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&path), "");
+            let mut text = format!("{prefix}https://example.org/");
+            text.push_str(&"x".repeat(limit + 1 - text.len()));
+            fs::write(&path, text).unwrap();
+            assert_eq!(TransferHistory::try_read_url_file(&path), "");
         }
     }
 
