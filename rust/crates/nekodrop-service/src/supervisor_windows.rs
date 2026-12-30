@@ -198,9 +198,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn known(&self) -> KnownNetworks {
         KnownNetworks::load(&self.data, dpapi)
     }
-    fn persist(&self, c: &ServiceConfig) {
+    fn persist(&self, c: &ServiceConfig) -> Result<()> {
         if !self.initialized.load(Ordering::Acquire) {
-            return;
+            return Err("service settings storage is not initialized".into());
         }
         // Keep the Windows service's PascalCase property names, including the OnDemand acronym.
         fn upper(v: &mut Value) {
@@ -224,12 +224,11 @@ impl HardwareBackend for WindowsHardwareBackend {
         }
         upper(&mut v);
         v["Mode"] = json!(format!("{:?}", c.mode));
-        if let Err(e) = storage::atomic(
+        let bytes = serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?;
+        storage::atomic(
             &self.data.join("service.json"),
-            &serde_json::to_vec_pretty(&v).unwrap(),
-        ) {
-            tracing::warn!("save settings: {e}")
-        }
+            &bytes,
+        ).map_err(|e| e.to_string())
     }
     fn find(&self, id: Option<&str>) -> Option<CardInfo> {
         card::find_with_plugins(id, &self.plugins)

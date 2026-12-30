@@ -1695,7 +1695,10 @@ fn extract_zip_to_folder(
                 "archive exceeds maximum unpacked size ({max_total_bytes} bytes)"
             ));
         }
-        let clean_name = strip_mtav1_index_prefix(entry.name())?;
+        let clean_name = {
+            let name = entry.name().map_err(|e| format!("ZIP entry {idx} name: {e}"))?;
+            strip_mtav1_index_prefix(&name)?
+        };
         let mut atomic = AtomicTempFile::new(save_folder, entry.size(), false)
             .map_err(|e| format!("stage {}: {e}", clean_name))?;
         loop {
@@ -1831,7 +1834,7 @@ mod tests {
 
         prep.file.seek(SeekFrom::Start(0)).unwrap();
         let mut archive = zip::ZipArchive::new(prep.file).unwrap();
-        assert_eq!(archive.by_index(0).unwrap().name(), "0/hello.txt");
+        assert_eq!(archive.by_index(0).unwrap().name().unwrap(), "0/hello.txt");
     }
 
     #[test]
@@ -2156,6 +2159,31 @@ mod tests {
     }
 
     #[test]
+    fn extract_zip_never_writes_outside_the_folder() {
+        // None: refused. Some: saved inside the folder under this name.
+        for (name, expected) in [
+            ("0/../evil.txt", None),
+            ("../evil.txt", None),
+            ("0/..\\evil.txt", None),
+            ("/evil.txt", Some("evil.txt")),
+            ("0//evil.txt", None),
+        ] {
+            let mut tmp = tempfile::tempfile().unwrap();
+            let mut writer = ZipWriter::new(&mut tmp);
+            writer.start_file(name, SimpleFileOptions::default()).unwrap();
+            writer.write_all(b"x").unwrap();
+            writer.finish().unwrap();
+            tmp.seek(SeekFrom::Start(0)).unwrap();
+
+            let dest = tempfile::tempdir().unwrap();
+            let saved = extract_zip_to_folder(&mut tmp, dest.path(), 1024, &AtomicBool::new(false));
+            assert_eq!(saved.ok(), expected.map(|n| vec![n.to_owned()]), "{name}");
+            let files = std::fs::read_dir(dest.path()).unwrap().count();
+            assert_eq!(files, usize::from(expected.is_some()), "{name}");
+        }
+    }
+
+    #[test]
     fn extract_zip_rejects_archives_exceeding_unpacked_budget() {
         let mut tmp = tempfile::tempfile().unwrap();
         {
@@ -2252,7 +2280,7 @@ mod tests {
         prep.file.seek(SeekFrom::Start(0)).unwrap();
         let mut archive = zip::ZipArchive::new(prep.file).unwrap();
         let mut entry = archive.by_index(0).unwrap();
-        assert_eq!(entry.name(), "0/sharedText.txt");
+        assert_eq!(entry.name().unwrap(), "0/sharedText.txt");
         let mut content = String::new();
         entry.read_to_string(&mut content).unwrap();
         assert_eq!(content, url);

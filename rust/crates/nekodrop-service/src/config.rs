@@ -135,6 +135,9 @@ pub struct ServiceConfig {
     /// The card was offline or its register I/O / cleanup could not be verified.
     /// Keep the persisted key for compatibility; recovery must precede driver switching.
     pub card_off_bus: bool,
+    /// Upper-case PnP instances and their last native INF, held until a native driver recovers.
+    /// Kept independently per adapter, including across service restarts.
+    pub power_cycle_required: BTreeMap<String, String>,
     /// Developer switch: allow unsigned local NPP-Radio v1 plugins.
     pub allow_unsigned_local_radio_plugins: bool,
     /// Networks the station cannot join beside AirDrop, by SSID.
@@ -174,6 +177,7 @@ impl Default for ServiceConfig {
             quick_release_ondemand: false,
             idle_seconds: 90,
             card_off_bus: false,
+            power_cycle_required: BTreeMap::new(),
             allow_unsigned_local_radio_plugins: false,
             unsupported_networks: BTreeMap::new(),
         }

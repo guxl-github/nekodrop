@@ -225,8 +225,8 @@ impl Render for Confirm {
                 13.,
                 INK,
             )))
-            .child(click(
-                at(WIDTH - 40., 0., 40., HEADER).child(icon(18., HEADER / 2., "\u{e8bb}", 10., SUB)),
+            .child(press(
+                caption_close(at(WIDTH - 40., 0., 40., HEADER), 18., HEADER / 2., 10.),
                 1,
                 cx,
                 |s, w, _| s.cancel(w),

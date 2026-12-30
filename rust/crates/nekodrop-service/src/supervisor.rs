@@ -97,7 +97,7 @@ pub trait HardwareBackend: Send + Sync {
     /// Probe a card currently bound to our proxy; errors do not prove an off-bus fault.
     fn still_off_bus(&self, c: &CardInfo) -> Result<bool>;
     fn known(&self) -> KnownNetworks;
-    fn persist(&self, c: &ServiceConfig);
+    fn persist(&self, c: &ServiceConfig) -> Result<()>;
     fn find(&self, instance: Option<&str>) -> Option<CardInfo>;
     fn candidates(&self) -> Vec<CardCandidate>;
     fn manual(&self, hw: &str, model: &str);
@@ -188,6 +188,9 @@ struct SupervisorRuntime {
     vendor_returned: bool,
     he: bool,
     hold: bool,
+    /// One deliberate native Code 10 retry, scoped to the current request.
+    /// This never overrides the independent proxy/DMA recovery gate.
+    native_retry_epoch: Option<u64>,
     retries: u32,
     retry_at: Option<Instant>,
     dma_until: Option<Instant>,
@@ -267,6 +270,7 @@ impl SupervisorRuntime {
             vendor_returned: false,
             he: false,
             hold: false,
+            native_retry_epoch: None,
             retries: 0,
             retry_at: None,
             dma_until: None,
@@ -398,6 +402,7 @@ impl SupervisorInner {
     }
     fn queue(&mut self, w: Work) {
         self.rt.epoch += 1;
+        self.rt.native_retry_epoch = None;
         self.rt.pending = Some(w);
         self.mode_changing = true;
         self.rt.stopping = w == Work::Return;
@@ -467,6 +472,13 @@ impl SupervisorInner {
         self.rt.dma_until = None;
         self.rt.avoid5 = false;
         self.queue(Work::Launch(self.channel()))
+    }
+    fn allow_native_retry_once(&mut self) {
+        if matches!(self.rt.pending, Some(Work::Launch(_)))
+            || self.rt.quit_return && self.rt.resume
+        {
+            self.rt.native_retry_epoch = Some(self.rt.epoch);
+        }
     }
     fn stop(&mut self) {
         self.rt.resume = false;
@@ -930,7 +942,9 @@ impl Supervisor {
         self.emit_change(&self.snapshot())
     }
     fn save(&self, s: &SupervisorInner) {
-        self.hw.persist(&s.config)
+        if let Err(error) = self.hw.persist(&s.config) {
+            self.log(&format!("could not save service settings: {error}"));
+        }
     }
     fn log_notes(&self) {
         let notes = std::mem::take(&mut self.lock().rt.notes);
@@ -1156,7 +1170,10 @@ impl Supervisor {
                 if !ble {
                     s.rt.quick = None
                 }
-                s.start(false)
+                s.start(false);
+                if retry && !ble {
+                    s.allow_native_retry_once();
+                }
             }
             "mode" => {
                 if let Some(m) = cmd["mode"].as_str().and_then(NetMode::parse_wire) {
@@ -1164,6 +1181,7 @@ impl Supervisor {
                         return replies;
                     }
                     s.mode(m);
+                    s.allow_native_retry_once();
                     save = true
                 }
             }

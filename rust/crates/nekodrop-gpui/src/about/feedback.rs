@@ -227,7 +227,12 @@ impl Render for Form {
             .child(at(0.,0.,480.,42.).window_control_area(WindowControlArea::Drag))
             .child(strong(txt(20.,21.,438.,L::t("about.bug"),14.,INK)))
             .child(at(0.,42.,524.,1.).bg(rgb(EDGE)))
-            .child(click(at(481.,0.,43.,42.).child(icon(20.,21.,"\u{e8bb}",11.,SUB)),1,cx,|_,w,_|w.remove_window()).aria_label(L::t("send.close")));
+            .child(press(
+                caption_close(at(481., 0., 43., 42.), 20., 21., 11.),
+                1,
+                cx,
+                |_, w, _| w.remove_window(),
+            ).aria_label(L::t("send.close")));
         if let Some(link) = self.receipt.clone() {
             let copy = link.clone();
             return d.child(icon(34.,100.,"\u{e73e}",24.,TEAL))

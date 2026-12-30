@@ -543,6 +543,8 @@ async fn serve_tls(
         _ = stop_rx.changed() => return,
     };
 
+    let certificates: Arc<[_]> = tls.get_ref().1.peer_certificates().unwrap_or_default()
+        .iter().map(|c| c.clone().into_owned()).collect();
     let mut conn = Conn::new(tls);
     let mut accepted: Option<Arc<Accepted>> = None;
 
@@ -588,10 +590,11 @@ async fn serve_tls(
                         break;
                     }
                 };
+                let chain = certificates.clone();
                 let checked = tokio::task::spawn_blocking(move || {
                     let dict = plist::from_bytes::<PlistValue>(&body).ok()
                         .and_then(|v| v.into_dictionary()).unwrap_or_default();
-                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()));
+                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()), &chain);
                     (dict, result)
                 }).await;
                 let Ok((dict, Some(snapshot))) = checked else {
@@ -610,6 +613,9 @@ async fn serve_tls(
                         let _ = incoming.reverse_hint.send((peer_addr, std::time::Instant::now()));
                     }
                 } else {
+                    log::info!("the sender's Apple ID is {} (certificate: {}, record: {})",
+                        if snapshot.account.is_some() { "verified" } else { "not verified" },
+                        !certificates.is_empty(), dict.contains_key("SenderRecordData"));
                     let keep = handle_ask(&mut conn, &dict, snapshot, &peer_ip, &mut accepted, &settings, &incoming, &mut stop_rx).await;
                     if !keep {
                         break;
@@ -747,7 +753,8 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             kind: "public.plain-text".into(),
         });
     }
-    let contact = snapshot.contact;
+    let contact = snapshot.proven_contact;
+    let account = snapshot.account;
     let tid = match ask.get("TransferID") {
         Some(PlistValue::Dictionary(d)) => d.get("id").and_then(|v| v.as_string()).map(str::to_string),
         Some(PlistValue::String(s)) => Some(s.clone()),
@@ -784,6 +791,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         &urls,
         waits,
         contact,
+        account,
         icon,
         Some(peer_ip.to_string()),
     );

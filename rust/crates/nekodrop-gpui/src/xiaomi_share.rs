@@ -414,12 +414,8 @@ impl Render for Pairing {
                     ),
             )
             .child(strong(txt(88., 24., 280., L::t("mx.pairTitle"), 15., INK)))
-            .child(click(
-                at(380., 4., 40., 40.)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(20., 20., "\u{e8bb}", 10., SUB)),
+            .child(press(
+                caption_close(at(380., 4., 40., 40.), 20., 20., 10.),
                 980,
                 cx,
                 |_, window, _| window.remove_window(),

@@ -285,8 +285,8 @@ impl Render for Prompt {
                 13.,
                 INK,
             )))
-            .child(click(
-                at(400., 0., 40., 39.).child(icon(18., 19., "\u{e8bb}", 10., SUB)),
+            .child(press(
+                caption_close(at(400., 0., 40., 39.), 18., 19., 10.),
                 1,
                 cx,
                 |s, w, cx| s.answer(-1, w, cx),

@@ -268,8 +268,9 @@ fn parse(bytes: &[u8]) -> Reply {
         let mut total = 0;
         for i in 0..zip.len() {
             let mut file = zip.by_index(i).map_err(err)?;
-            let name = file.name().to_owned();
-            if file.enclosed_name().is_none()
+            let name = file.name().map_err(err)?.into_owned();
+            if name.starts_with('/')
+                || name.contains('\0')
                 || name.contains(['\\', ':'])
                 || name.split('/').any(|p| matches!(p, "." | ".."))
                 || !names.insert(name.to_lowercase())

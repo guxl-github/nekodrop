@@ -31,6 +31,7 @@ pub mod settings;
 pub mod store;
 pub mod system;
 pub mod transfers;
+pub mod trusted_senders;
 mod transport;
 pub mod updater;
 pub mod xiaomi_account;

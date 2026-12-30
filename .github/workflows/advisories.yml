@@ -1,0 +1,32 @@
+# Checks every Cargo.lock against the RustSec advisory database.
+# Runs weekly, because a new advisory can affect code that did not change.
+# Known exceptions are listed, with reasons, in rust/deny.toml.
+name: advisories
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  pull_request:
+    paths:
+      - '**/Cargo.lock'
+      - 'rust/deny.toml'
+      - '.github/workflows/advisories.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rustsec:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest:
+          - rust/Cargo.toml
+          - plugins/apple-id-plus/auth/Cargo.toml
+          - radiocommon/security/Cargo.toml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: ${{ matrix.manifest }}
+          arguments: --config rust/deny.toml --locked
+          command: check advisories

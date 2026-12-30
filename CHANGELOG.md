@@ -1,8 +1,98 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.7.4`**（首个稳定基线为 `v0.1.22`）。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.8.6`**（首个稳定基线为 `v0.1.22`）。
 > - **Preview（预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 5 个非稳定版（预览版、测试版），稳定版从 v2.8.0 起保留（已撤回的版本除外），历史 Git Tag 全部保留。
+
+---
+
+## v3.8.6 (Stable / 稳定版)
+
+### 中文
+
+**从 v3.7.4 升级**：包含 v3.8.0 到 v3.8.5 各预览版和本版的更新。
+
+#### 安全修复，建议所有人更新
+
+- AirDrop 的「总是接受」以前只看对方自报的名称和型号，别的设备改成同样的名字也能免询问传入。现在还会核对由 Apple 签发的 Apple ID 证书，名称、型号和 Apple ID 都一致才自动接收。已有的设备不用重新添加，它下次发来文件并通过核对时会自动补上。无法核对 Apple ID 的设备每次都会询问，也不再显示「总是接受」。
+- 自动接收选择「仅限联系人」时，同样要先通过这项核对。感谢私下报告此问题的用户。
+- 更新 ZIP、zbus 等依赖，每周自动检查已知漏洞。解压时，条目实际大小超出声明会立即停止（#865、#866、#867，感谢 @tomacco）。
+
+#### 界面与无障碍
+
+- 支持读屏软件：侧栏、附近设备、接收请求、传输进度、历史、设置和 Wi-Fi 列表都能读出，可以全程用键盘操作。收到文件请求时，焦点先落在「拒绝」。
+- 从托盘打开首页后，点击窗口外部即可收起（#817）。「设置 → 常规」新增「关闭首页时退出」，默认关闭（#842，感谢 @abdellatifmht）。
+- 标题栏关闭按钮悬停时显示主题背景（#870，感谢 @abdellatifmht）。
+- 传输停滞时不再显示旧速度，混合发送文件和文件夹时历史容量统计更准（#848，感谢 @charleszhang309）。
+
+#### 联网
+
+- 同时联网支持更多加密方式：WPA3-SAE H2E、GCMP、WAPI，以及从 Windows 沿用的企业网、WEP、WPA 和 TKIP 配置。需要网页登录的网络，可从 Wi-Fi 页打开登录页。[网络兼容表](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand)。
+
+#### 网卡
+
+- **Intel AC 9560**（8086:A370）同时联网时，路由器不再限于 6、44、149 信道（#815，感谢 @LLuptak），兼容性评级升为 Platinum（#809，感谢 @tfytdyit）。
+- **MT7921 / MT7922**：改进初始化、切换信道时的重置和乱序接收。无法确认网卡已安全停止时，会暂停自动重启和驱动切换（#826、#835、#839，感谢 @YoungSx）。
+- 网卡停在 Code 10 时，重启服务后仍保留恢复状态，避免反复尝试。取消固定信道后恢复自动选频（#803、#829，感谢 @YoungSx）。
+
+#### 互传与文件
+
+- 调整 AirDrop 引擎和插件输出的读取方式，处理启动后闪退的反馈（#822，感谢 @nitori258）。
+- 自动接收选择「所有人」时，华为分享也会自动接收（#827，感谢 @xiaweiii）。
+- 修复 UTF-16 链接快捷方式无法识别、长网址快捷方式保存时丢失扩展名，以及名称带点的实况照片与视频编号不一致（#852、#853、#854，感谢 @charleszhang309）。
+
+#### 安装
+
+- Windows on ARM64 安装时自动改为仅局域网互传，不再卡在驱动步骤，设置页也不再显示「服务未运行」（#857、#858，感谢 @redreamality）。
+- 系统组件安装失败时，安装程序会提示错误并退出，不再显示安装成功（#845、#847）。
+
+#### AI 助手与插件
+
+- AI 助手可以操作设备与传输、剪贴板、历史、设置、网卡、插件和更新。打开「允许写入」后，授权有效期内不再逐次确认；只读模式不提供设备名称、剪贴板内容和历史路径。发送前会检查文件，遇到文件夹时提示先打包成 ZIP（#830，感谢 @YoungSx）。
+- 插件页面可用 `ariaLabel` 为按钮、开关和输入框指定读屏名称。
+
+### English
+
+**Upgrading from v3.7.4** brings together the previews v3.8.0 to v3.8.5 and this release.
+
+#### Security fix, please update
+
+- “Always accept” for AirDrop only looked at the name and model a sender gives, so another device using the same name could send files without a prompt. nekodrop now also checks the Apple ID certificate issued by Apple, and accepts automatically only when name, model and Apple ID all match. Devices already on your list need no action: an entry is completed the next time that device sends and passes the check. Devices whose Apple ID can't be verified always ask and no longer show “Always accept”.
+- Automatic acceptance for Contacts Only now requires the same check. Thanks to the user who reported this privately.
+- Update ZIP, zbus and other dependencies, with a weekly check for known vulnerabilities. Extraction stops when an entry is larger than it declares (#865, #866, #867, thanks @tomacco).
+
+#### Interface and accessibility
+
+- Screen readers now work with the sidebar, nearby devices, incoming requests, transfers, history, settings and the Wi-Fi list, and everything there can be used from the keyboard. Incoming requests focus Decline first.
+- Click outside the home panel opened from the tray to dismiss it (#817). Settings → General offers “Quit when closing the Home panel”, off by default (#842, thanks @abdellatifmht).
+- The title bar close button shows a themed background on hover (#870, thanks @abdellatifmht).
+- Stalled transfers no longer show an old speed, and history sizes are more accurate when files and folders are sent together (#848, thanks @charleszhang309).
+
+#### Networking
+
+- Wi-Fi and AirDrop together supports more kinds of security: WPA3-SAE H2E, GCMP and WAPI, plus enterprise, WEP, WPA and TKIP settings taken from Windows. Networks with a web sign-in can be opened from the Wi-Fi view. See [network compatibility](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand-en).
+
+#### Wi-Fi cards
+
+- **Intel AC 9560** (8086:A370) no longer needs a router on channel 6, 44 or 149 to stay online during AirDrop (#815, thanks @LLuptak), and is now rated Platinum (#809, thanks @tfytdyit).
+- **MT7921 / MT7922:** Better initialization, resets during channel changes and handling of out-of-order frames. If nekodrop can't confirm that the card stopped safely, automatic restarts and driver switching pause (#826, #835, #839, thanks @YoungSx).
+- When a card is stuck at Code 10, its recovery state survives service restarts, which avoids repeated attempts. Unpinning a channel restores automatic selection (#803, #829, thanks @YoungSx).
+
+#### Sharing and files
+
+- Change how AirDrop and plugin output is read to address crashes shortly after startup (#822, thanks @nitori258).
+- Huawei Share now honors automatic acceptance for Everyone (#827, thanks @xiaweiii).
+- Fix UTF-16 link shortcuts that were not recognized, long web address shortcuts that lost their extension, and mismatched numbering for Live Photo pairs with dots in the name (#852, #853, #854, thanks @charleszhang309).
+
+#### Setup
+
+- On Windows on ARM64, Setup now installs LAN sharing only instead of stopping at the driver step, and Settings no longer reports that the service is not running (#857, #858, thanks @redreamality).
+- If system components fail to install, Setup reports the error and exits instead of showing a success page (#845, #847).
+
+#### AI assistants and plugins
+
+- AI assistants can work with devices and transfers, the clipboard, history, settings, cards, plugins and updates. While **Allow changes** is active they no longer ask each time; read-only access leaves out device names, clipboard contents and history paths. File selections are checked before sending, with a prompt to archive folders as ZIP files (#830, thanks @YoungSx).
+- Plugin pages can give buttons, switches and inputs spoken names with `ariaLabel`.
 
 ---
 

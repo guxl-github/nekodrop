@@ -214,6 +214,7 @@ impl Incoming {
         urls: &[String],
         waits: bool,
         contact: bool,
+        account: Option<String>,
         icon: String,
         address: Option<String>,
     ) -> (Arc<Accepted>, Option<oneshot::Receiver<bool>>) {
@@ -232,7 +233,7 @@ impl Incoming {
         self.events.say(
             "asked",
             json!({"id": key, "sender": sender, "model": model, "files": fl, "links": urls.len(), "urls": urls,
-                   "contact": contact, "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
+                   "contact": contact, "account": account, "icon": icon, "total": total, "waits": waits, "peer": address, "address": address}),
         );
         (acc, rx)
     }
@@ -299,7 +300,7 @@ impl Incoming {
                 if self.settings.lock().unwrap_or_else(|e| e.into_inner()).ask {
                     return None;
                 }
-                let (a, _) = self.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), address.clone());
+                let (a, _) = self.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), address.clone());
                 self.answered(&a, "accepted");
                 a
             }
@@ -469,7 +470,7 @@ pub(crate) mod tests {
     #[test]
     fn incoming_has_priority_from_offer_until_last_transfer_ends() {
         let (inc, _) = incoming();
-        let offer = || inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None).0;
+        let offer = || inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None).0;
         assert!(!inc.busy());
         let first = offer();
         assert!(inc.busy());
@@ -490,7 +491,7 @@ pub(crate) mod tests {
     #[test]
     fn link_sidecar_does_not_reopen_a_completed_receive() {
         let (inc, buf) = incoming();
-        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
         inc.stored(&acc, &[]);
         acc.links_stored.store(true, Ordering::Release);
         let len = buf.lock().unwrap().len();
@@ -504,7 +505,7 @@ pub(crate) mod tests {
     #[test]
     fn cancel_in_preparation_rejects_late_upload_exactly_once() {
         let (inc, buf) = incoming();
-        let (a, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        let (a, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
         inc.answered(&a, "accepted");
         assert!(inc.cancel(&a.key));
         assert!(!inc.busy());
@@ -522,7 +523,7 @@ pub(crate) mod tests {
     #[test]
     fn abandoned_ask_is_lost_once_and_not_after_upload() {
         let (inc, buf) = incoming();
-        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
         inc.ask_abandoned(&acc);
         inc.ask_abandoned(&acc);
         assert_eq!(lost_reasons(&buf), vec!["connection lost before upload".to_string()]);
@@ -530,7 +531,7 @@ pub(crate) mod tests {
         assert!(acc.uploading.load(Ordering::Acquire));
 
         let (inc, buf) = incoming();
-        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, String::new(), None);
+        let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
         assert!(inc.upload_started(Some(acc.clone()), None, None).is_some());
         inc.ask_abandoned(&acc);
         assert!(lost_reasons(&buf).is_empty());

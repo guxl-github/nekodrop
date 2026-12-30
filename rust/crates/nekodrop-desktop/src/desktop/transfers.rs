@@ -7,6 +7,7 @@ use nekodrop_core::{
     device_roster::{DeviceRoster, PeerDevice, TransferRequest},
     history::{TransferHistory, TransferRecord},
     settings::Settings,
+    trusted_senders,
     xiaomi_pairing::XiaomiSharePairing,
 };
 use std::{
@@ -167,6 +168,8 @@ struct Incoming {
     token: String,
     icon: Option<PathBuf>,
     deferred: Option<ToastPayload>,
+    /// The "Always accept" entry for this sender, if its Apple ID was verified.
+    always: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct Transfers {
@@ -729,7 +732,7 @@ impl Transfers {
             self.incoming.insert(id.into(), Incoming {
                 protocol: "airdrop".into(), what: L::t("what.some"), total: 0,
                 progress: 0., meter: Meter::default(), receiving: true,
-                icon: None, deferred: None, token: Uuid::new_v4().to_string(),
+                icon: None, deferred: None, token: Uuid::new_v4().to_string(), always: None,
             });
             self.receive_row("airdrop", msg, "AirDrop", "");
         } else if let Some(req) = self.peers.iter().filter(|p| p.protocol == "airdrop")
@@ -868,19 +871,30 @@ impl Transfers {
                     what.push_str(&L::f("qs.pin", &[&pin]));
                 }
                 let s = core.settings().map_err(err)?;
-                let key = format!("{sender}|{model}");
-                // Only AirDrop offers are eligible for remembered sender rules.
+                // Only AirDrop senders with a verified Apple ID are eligible for
+                // remembered sender rules: anyone can copy a name and model.
+                let account = msg["account"].as_str().filter(|_| protocol == "airdrop");
+                let always = trusted_senders::entry(sender, model, account);
                 // Failure to persist the menu must not interrupt the current offer.
-                if protocol == "airdrop" && s.recent_senders.first() != Some(&key) {
+                if let Some(key) = always.as_ref().filter(|k| s.recent_senders.first() != Some(*k)) {
                     let mut recent = s.recent_senders.clone();
-                    recent.retain(|v| v != &key);
+                    recent.retain(|v| !trusted_senders::covers(v, key));
                     recent.insert(0, key.clone());
                     recent.truncate(8);
                     if let Err(e) = core.update_settings(&json!({"RecentSenders":recent})) {
                         eprintln!("saving recent senders: {e}");
                     }
                 }
-                let remembered = protocol == "airdrop" && s.always_accept.contains(&key);
+                let remembered = match trusted_senders::find(&s.always_accept, sender, model, account) {
+                    trusted_senders::Match::No => false,
+                    trusted_senders::Match::Yes => true,
+                    // An entry from an older version gets its Apple ID now. Unless that
+                    // is saved, the name alone would keep matching: ask instead.
+                    trusted_senders::Match::Complete(list) => core
+                        .update_settings(&json!({"AlwaysAccept":list}))
+                        .map_err(|e| eprintln!("saving a trusted sender: {e}"))
+                        .is_ok(),
+                };
                 let waits = msg["waits"] != false;
                 let auto = auto_accept_offer(protocol, msg, &s.auto_accept_mode, remembered);
                 if waits && auto {
@@ -899,7 +913,7 @@ impl Transfers {
                         what: what.clone(),
                         protocol: protocol.into(),
                         hero_image_path: icon.clone(),
-                        allow_always: protocol == "airdrop",
+                        allow_always: always.is_some(),
                         title_text: if protocol == "airdrop" {
                             L::f("ask.title", &[&sender])
                         } else {
@@ -927,6 +941,7 @@ impl Transfers {
                         icon,
                         deferred,
                         token,
+                        always,
                     },
                 );
                 self.receive_row(protocol, msg, sender, model);
@@ -1433,20 +1448,12 @@ impl Transfers {
                     dismiss_ask(&request.token);
                     request.deferred = None;
                     request.receiving = true;
-                    if request.protocol == "airdrop" && a["alwaysAccept"] == true {
-                        if let Some(ask) = self
-                            .peers
-                            .iter()
-                            .filter_map(|p| p.ask.as_ref())
-                            .find(|r| r.id == id)
-                        {
-                            let mut names = core.settings().map_err(err)?.always_accept;
-                            let key = format!("{}|{}", ask.sender, ask.model);
-                            if !names.contains(&key) {
-                                names.push(key);
-                                core.update_settings(&json!({"AlwaysAccept":names}))
-                                    .map_err(err)?;
-                            }
+                    if let Some(key) = request.always.clone().filter(|_| a["alwaysAccept"] == true) {
+                        let mut names = core.settings().map_err(err)?.always_accept;
+                        if !names.contains(&key) {
+                            names.push(key);
+                            core.update_settings(&json!({"AlwaysAccept":names}))
+                                .map_err(err)?;
                         }
                     }
                 } else {
@@ -1613,6 +1620,47 @@ mod transfer_parity {
             assert!(tr.incoming.is_empty() && !tr.links.contains_key(id));
             assert_eq!(tr.peers.len(), 1);
             assert_eq!(tr.peers[0].protocol, "airdrop");
+        });
+    }
+
+    #[test]
+    fn always_accept_needs_the_same_verified_apple_id() {
+        const MINE: &str = "aid:00112233445566778899aabbccddeeff";
+        const OTHER: &str = "aid:ffeeddccbbaa99887766554433221100";
+        with_airdrop(|core, tr| {
+            let mut n = 0;
+            // (accepted without asking, has an "Always accept" button). No engine runs
+            // here, so the answer to an accepted offer comes back as this error.
+            let mut offer = |tr: &mut Transfers, account: Value| {
+                n += 1;
+                let id = format!("r{n}");
+                match tr.event(core, &json!({"protocol":"airdrop","data":{"event":"asked","id":id,
+                    "sender":"Ivan's iPhone","model":"iPhone","peer":format!("fe80::{n}"),
+                    "waits":true,"contact":false,"account":account}}))
+                {
+                    Err(e) => { assert!(e.contains("not active"), "{e}"); (true, false) }
+                    Ok(_) => (false, matches!(&tr.incoming[&id].deferred,
+                        Some(ToastPayload::Ask { allow_always: true, .. }))),
+                }
+            };
+            let list = || core.settings().unwrap().always_accept;
+            // Not verified: asks, and offers no button.
+            assert_eq!(offer(tr, Value::Null), (false, false));
+            assert!(core.settings().unwrap().recent_senders.is_empty());
+            // An entry from an older version: a phone without a verified Apple ID still
+            // asks, the first one with it completes the entry.
+            core.update_settings(&json!({"AlwaysAccept":["Ivan's iPhone|iPhone"]})).unwrap();
+            assert_eq!(offer(tr, Value::Null), (false, false));
+            assert_eq!(list(), ["Ivan's iPhone|iPhone"]);
+            assert!(offer(tr, json!(MINE)).0);
+            let mine = format!("Ivan's iPhone|iPhone|{MINE}");
+            assert_eq!(list(), [mine.clone()]);
+            assert_eq!(core.settings().unwrap().recent_senders, [mine.clone()]);
+            // From now on the same name on another iPhone asks.
+            assert!(offer(tr, json!(MINE)).0);
+            assert_eq!(offer(tr, json!(OTHER)), (false, true));
+            assert_eq!(offer(tr, Value::Null), (false, false));
+            assert_eq!(list(), [mine]);
         });
     }
 

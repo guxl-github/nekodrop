@@ -107,6 +107,16 @@ fn icon(x: f32, y: f32, t: &'static str, sz: f32, c: u32) -> Div {
         .font_family(icon_face())
         .child(label(t, sz, c).text_size(px(sz)).line_height(px(sz)))
 }
+// Keep the full title-bar hit target, but match the inset hover surface
+// of the adjacent appearance button, including when the pointer is on the X.
+fn caption_close(bounds: Div, x: f32, y: f32, size: f32) -> Div {
+    bounds.group("caption-close").child(
+        at(x - 16., y - 15., 32., 30.)
+            .shape(Part::Chip, 7.)
+            .group_hover("caption-close", |s| s.bg(rgb(TINT)))
+            .child(icon(16., 15., "\u{e8bb}", size, SUB)),
+    )
+}
 mod fonts;
 use fonts::{icon_face, ui_face};
 fn numeric(d:Div)->Div {
@@ -697,8 +707,8 @@ impl Ui {
                 .child(radar::brand(25., 19.5))
                 .child(strong(txt(42., 20., 180., L::t("send.title"), 13., INK))))
             .when(bottom_header,|d|d.child(at(0.,header_y,width,1.).bg(rgb(EDGE))))
-            .when(!mac,|v|v.child(click(
-                at(width - 40., header_y, 40., 39.).child(icon(18., 20., "\u{e8bb}", 10., SUB)),
+            .when(!mac,|v|v.child(press(
+                caption_close(at(width - 40., header_y, 40., 39.), 18., 20., 10.),
                 1,
                 cx,
                 Ui::explicit_close,

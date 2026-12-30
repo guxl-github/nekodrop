@@ -34,7 +34,7 @@ In all other respects, you must comply with GPLv2 for the covered nekodrop code,
 
 ## Installed files / 安装文件
 
-The Rust installer places this notice, [GPUI-LICENSE-APACHE.txt](GPUI-LICENSE-APACHE.txt), [GPUI-dependencies.csv](GPUI-dependencies.csv) and `nekodrop-GPL-2.0.txt` together in `licenses\`. ZIP support is separate from GPUI: `zip 2.6.1` uses `flate2` for DEFLATE without enabling `zopfli`.
+The Rust installer places this notice, [GPUI-LICENSE-APACHE.txt](GPUI-LICENSE-APACHE.txt), [GPUI-dependencies.csv](GPUI-dependencies.csv) and `nekodrop-GPL-2.0.txt` together in `licenses\`. ZIP support is separate from GPUI: `zip` uses `flate2` for DEFLATE without enabling `zopfli`.
 
 Rust 版安装目录的 `licenses\` 下可离线查阅本说明、GPUI 上游许可、依赖清单和 GPLv2 正文。ZIP 功能不属于 GPUI 子树，使用 `flate2` 读写 DEFLATE，不启用 `zopfli`，无需扩大链接例外。
 

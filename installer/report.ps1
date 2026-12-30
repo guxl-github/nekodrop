@@ -496,8 +496,37 @@ function Get-FirewallBlockWarning($rules, [string]$installDir) {
   return "WARNING: Windows Firewall has $($hits.Count) enabled Block rule(s) for nekodrop: $($hits -join '; '). Explicit Block rules override nekodrop's Allow rules and can prevent Apple devices from discovering this PC (#277). Reinstall nekodrop or remove these Block rules."
 }
 
+# The x64 client and engine run under emulation on ARM64, the AirDrop radio
+# cannot (its register proxy is a UMDF driver): such a PC is LAN-share-only.
+function Test-Arm64Arch([string[]]$Architectures, [int[]]$ProcessorArchitectures = @()) {
+  foreach ($a in $Architectures) {
+    if ("$a" -match '^ARM64$') { return $true }
+  }
+  foreach ($code in $ProcessorArchitectures) {
+    # Win32_Processor.Architecture: 12 = ARM64 (9 = x64, 5 = 32-bit ARM).
+    if ($code -eq 12) { return $true }
+  }
+  return $false
+}
+
+function Format-Arm64Note([string[]]$Architectures, [int[]]$ProcessorArchitectures = @()) {
+  if (Test-Arm64Arch $Architectures $ProcessorArchitectures) {
+    return '- Architecture: Windows on ARM64; the AirDrop radio is x64-only, so this PC can only use LAN sharing.'
+  }
+  return $null
+}
+
 if ($SelfTest) {
   $fail = @()
+  if (-not (Test-Arm64Arch @('ARM64')) -or -not (Test-Arm64Arch @('x86', 'ARM64')) -or
+      -not (Test-Arm64Arch @('AMD64', '') @(12)) -or
+      (Test-Arm64Arch @('ARM') @(5)) -or (Test-Arm64Arch @('AMD64') @(9)) -or
+      (Test-Arm64Arch @())) {
+    $fail += 'ARM64 detection'
+  }
+  if ((Format-Arm64Note @('ARM64')) -notlike '*Windows on ARM64*') { $fail += 'ARM64 note missing' }
+  if ($null -ne (Format-Arm64Note @('AMD64') @(9))) { $fail += 'ARM64 note emitted on x64' }
+  if ($null -ne (Format-Arm64Note @('ARM') @(5))) { $fail += 'ARM64 note emitted on 32-bit ARM' }
   $unified = 'nekodrop-engine.exe'
   $svcOnly = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\nekodrop\nekodrop-engine.exe" service --name airdrop'}
   $air = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\nekodrop\nekodrop-engine.exe" "airdrop" --name private'}
@@ -921,7 +950,9 @@ function Redact([string]$s) {
 $os = Try-Get { Get-CimInstance Win32_OperatingSystem }
 $cv = Try-Get { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' }
 $cs = Try-Get { Get-CimInstance Win32_ComputerSystem }
-$cpu = Try-Get { (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim() }
+$proc = Try-Get { Get-CimInstance Win32_Processor | Select-Object -First 1 }
+$cpu = if ($proc -and $proc.Name) { "$($proc.Name)".Trim() }
+$cpuArch = if ($proc -and $null -ne $proc.Architecture) { @([int]$proc.Architecture) } else { @() }
 $dg = Try-Get { Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard }
 $svc = Get-Service NekoDropService -ErrorAction SilentlyContinue
 $svcStart = Try-Get { (Get-CimInstance Win32_Service -Filter "Name='NekoDropService'").StartMode }
@@ -1112,6 +1143,11 @@ W ''
 W "- Computer: $(if ($cs) { "$($cs.Manufacturer) $($cs.Model)" })"
 W "- CPU: $cpu"
 W "- Edition: $(if ($cv) { $cv.EditionID }), $(if ($os) { $os.OSArchitecture })"
+# An x64-emulated process on ARM64 reads AMD64 in PROCESSOR_ARCHITECTURE, so
+# also check the machine value under Session Manager and Win32_Processor.
+$machineArch = Try-Get { (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE }
+$arm64Note = Format-Arm64Note @($env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432, $machineArch) $cpuArch
+if ($arm64Note) { W $arm64Note }
 W "- VBS: $(if ($dg) { @('off', 'configured', 'running')[[int]$dg.VirtualizationBasedSecurityStatus] } else { '?' }); services running: $(if ($dg) { ($dg.SecurityServicesRunning -join ',') } else { '?' }) (2 = HVCI / Memory Integrity)"
 W "- Processes: $($procs -join ', '); AirDrop engine: $engineStatus"
 W ''

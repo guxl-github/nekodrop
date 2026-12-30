@@ -70,7 +70,7 @@
   <sub>Hardware real: iPhone de serie (sin app) ↔ Windows 11 con Intel AX201 integrada, Wi-Fi en línea en todo momento.</sub>
 </p>
 
-**[v3.7.4 · Cambios desde v3.6.5](../../CHANGELOG.md)**
+**[v3.8.6 · Cambios desde v3.7.4](../../CHANGELOG.md)**
 
 ## Una aplicación, seis protocolos de envío
 

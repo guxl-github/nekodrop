@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
-use nekodrop_core::l10n::L;
+use nekodrop_core::{l10n::L, trusted_senders};
 use serde_json::{Value, json};
 
 const MODES: [&str; 4] = mode_picture::ORDER;
@@ -25,7 +25,7 @@ impl Preferences {
         let mut list = s
             .trusted
             .iter()
-            .filter(|v| !self.removed.contains(v))
+            .filter(|v| !self.removed.iter().any(|r| trusted_senders::covers(r, v)))
             .cloned()
             .collect::<Vec<_>>();
         for v in &self.added {
@@ -37,24 +37,26 @@ impl Preferences {
     }
     pub fn collect(&self, s: &live::Snapshot, patch: &mut Value, out: &mut Vec<Value>) {
         let frame = &s.wifi;
-        if let Some(i) = self.mode {
-            if frame["mode"] != MODES[i] {
-                out.push(json!({"do":"mode","mode":MODES[i]}))
+        if frame["lanOnly"] != true {
+            if let Some(i) = self.mode {
+                if frame["mode"] != MODES[i] {
+                    out.push(json!({"do":"mode","mode":MODES[i]}))
+                }
             }
-        }
-        if let Some(v) = self.keep {
-            if v != (frame["keepWindowsMac"] != false) {
-                out.push(json!({"do":"keep-windows-mac","on":v}))
+            if let Some(v) = self.keep {
+                if v != (frame["keepWindowsMac"] != false) {
+                    out.push(json!({"do":"keep-windows-mac","on":v}))
+                }
             }
-        }
-        if let Some(v) = self.quick {
-            if v != (frame["quickReleaseOnDemand"] == true) {
-                out.push(json!({"do":"quick-release-ondemand","on":v}))
+            if let Some(v) = self.quick {
+                if v != (frame["quickReleaseOnDemand"] == true) {
+                    out.push(json!({"do":"quick-release-ondemand","on":v}))
+                }
             }
-        }
-        if let Some(i) = self.idle {
-            if frame["idleSeconds"].as_u64().unwrap_or(90) != IDLE[i] {
-                out.push(json!({"do":"idle-seconds","seconds":IDLE[i]}))
+            if let Some(i) = self.idle {
+                if frame["idleSeconds"].as_u64().unwrap_or(90) != IDLE[i] {
+                    out.push(json!({"do":"idle-seconds","seconds":IDLE[i]}))
+                }
             }
         }
         if let Some(i) = self.accept {
@@ -131,6 +133,9 @@ impl Ui {
         let mut top = 16.;
         let mut d = div().relative().w_full();
         let mut modes = forms::Group::new().title(L::t("set.network"));
+        if frame["lanOnly"] == true {
+            modes.row(cx, L::t("lan.noAir"), L::t("lan.hint"), 0., false);
+        } else {
         for (i, mode) in MODES.into_iter().enumerate() {
             let key = format!("mode.{mode}");
             let on = i == selected;
@@ -216,6 +221,7 @@ impl Ui {
                 ));
             }
             _ => {}
+        }
         }
         d = modes.place(d, &mut top);
         let accept = n.accept.unwrap_or_else(|| {
@@ -356,7 +362,7 @@ impl Ui {
                     31.,
                     y + 14.,
                     410.,
-                    device.replace('|', " · "),
+                    trusted_senders::label(device),
                     13.,
                     INK,
                 ))
@@ -377,7 +383,7 @@ impl Ui {
             let recent = state
                 .recent
                 .iter()
-                .filter(|v| !list.contains(v))
+                .filter(|v| trusted_senders::has_account(v) && !list.contains(v))
                 .take(8)
                 .collect::<Vec<_>>();
             let h = recent.len().max(1) as f32 * 32. + 8.;
@@ -402,7 +408,7 @@ impl Ui {
                             7.,
                             16.,
                             262.,
-                            device.replace('|', " · "),
+                            trusted_senders::label(device),
                             13.,
                             INK,
                         )),
@@ -475,5 +481,23 @@ mod tests {
             patch,
             json!({"AutoAcceptMode":"contacts","Ask":true,"AlwaysAccept":["AddedElsewhere|Phone","Recent|Phone"]})
         );
+    }
+
+    #[test]
+    fn lan_only_skips_airdrop_radio_commands_and_keeps_settings_patch() {
+        let mut s = crate::live::Snapshot::default();
+        s.wifi = json!({"lanOnly":true,"radio":"lan_only","mode":"off","effectiveMode":"off"});
+        s.auto_accept = "off".into();
+        let mut n = Preferences::default();
+        n.mode = MODES.iter().position(|m| *m == "concurrent");
+        n.keep = Some(false);
+        n.quick = Some(true);
+        n.idle = Some(1);
+        n.accept = Some(1);
+        let mut patch = json!({});
+        let mut cmds = vec![];
+        n.collect(&s, &mut patch, &mut cmds);
+        assert!(cmds.is_empty());
+        assert_eq!(patch, json!({"AutoAcceptMode":"contacts","Ask":true}));
     }
 }

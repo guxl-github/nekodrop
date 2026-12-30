@@ -14,7 +14,21 @@ const FLAGS: [(&str, &str); 5] = [
 const CHANNELS: [u64; 4] = [0, 6, 44, 149];
 #[cfg(test)]
 mod tests {
-    use super::{json, Options, CHANNELS, FLAGS};
+    use super::{assisted_command, assisted_options, json, L, Options, CHANNELS, FLAGS};
+    #[test]
+    fn lan_only_blocks_staged_commands_and_assisted_options() {
+        let frame = json!({"lanOnly":true,"radio":"lan_only","mode":"off","effectiveMode":"off"});
+        assert_eq!(Options::default().commands(&frame).unwrap(), Vec::<super::Value>::new());
+        let mut options = Options::default();
+        options.channel = Some(149);
+        assert_eq!(options.commands(&frame), Err(L::t("lan.noAir")));
+        assert_eq!(
+            assisted_options(&frame),
+            json!({"flags":[],"modes":[],"channel":[],"width":[]})
+        );
+        assert_eq!(assisted_command(&frame, "mode", &json!("concurrent")), None);
+        assert_eq!(assisted_command(&frame, "channel", &json!(149)), None);
+    }
     #[test]
     fn width_choices_and_card_change() {
         let mut form = Options::default();
@@ -264,6 +278,14 @@ impl Options {
         Some(json!({"do":"card-manual","hw":hw,"model":model}))
     }
     pub fn commands(&self, wifi: &Value) -> Result<Vec<Value>, String> {
+        if wifi["lanOnly"] == true {
+            let staged = self.hardware_id.is_some()
+                || self.transfer.is_object()
+                || self.flags.iter().any(Option::is_some)
+                || self.channel.is_some()
+                || self.width.is_some();
+            return if staged { Err(L::t("lan.noAir")) } else { Ok(vec![]) };
+        }
         if self.hardware_id.as_ref().is_some_and(|id|wifi["hardwareId"].as_str()!=Some(id.as_str())){
             return Err(L::t("mcp.invalid"))
         }
@@ -311,7 +333,7 @@ fn copy(x: f32, y: f32, width: f32, h: f32, text: String) -> Div {
 }
 impl Ui {
     pub fn fetch_cards(&mut self) {
-        if self.prefs.hardware.pending {return;}
+        if self.prefs.hardware.pending || self.state.wifi["lanOnly"] == true {return;}
         self.dispatch(live::Action::Service(json!({"do":"cards"})))
     }
     /// Sends one `card-manual` frame, then asks the service for the card list
@@ -320,6 +342,10 @@ impl Ui {
     /// `service.card-manual` events, which set `state.cards` and `card_message`.
     fn send_card(&mut self, cx: &mut Context<Self>, cmd: Value) {
         if self.prefs.hardware.pending {
+            return;
+        }
+        if self.state.wifi["lanOnly"] == true {
+            self.prefs.message = L::t("lan.noAir");
             return;
         }
         let Some(l) = self.live.clone() else {
@@ -447,6 +473,14 @@ impl Ui {
     }
     pub fn hardware_page(&self, cx: &mut Context<Self>) -> Div {
         let frame = &self.state.wifi;
+        if frame["lanOnly"] == true {
+            let mut top = 16.;
+            let mut d = div().relative().w_full();
+            let mut card = forms::Group::new().title(L::t("set.card"));
+            card.row(cx, L::t("lan.noAir"), L::t("lan.hint"), 0., false);
+            d = card.place(d, &mut top);
+            return d.h(px(top + 16.));
+        }
         let options = &self.prefs.hardware;
         let card = frame["card"].as_str().unwrap_or_default();
         let found = !card.is_empty();
@@ -652,12 +686,15 @@ impl Ui {
 
 // Both the settings form and assisted controls validate against the current card.
 pub(super) fn assisted_options(frame:&Value)->Value {
+    if frame["lanOnly"] == true {
+        return json!({"flags":[],"modes":[],"channel":[],"width":[]});
+    }
     let flags = FLAGS.iter().map(|f|f.0).filter(|k|supported(frame,k)).collect::<Vec<_>>();
     let modes = mode_picture::ORDER.into_iter().filter(|k| mode_picture::selectable(frame,k)).collect::<Vec<_>>();
     json!({"flags":flags,"modes":modes,"channel":CHANNELS,"width":widths(frame)})
 }
 pub(super) fn assisted_command(frame:&Value,key:&str,value:&Value)->Option<Value> {
-    if frame.is_null() { return None; }
+    if frame.is_null() || frame["lanOnly"] == true { return None; }
     let mut options=Options::default();
     match key {
         "mode" => {

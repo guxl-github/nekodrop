@@ -439,29 +439,27 @@ impl PluginInstaller {
             if total_unpacked > Self::MAX_PACKAGE_BYTES * 4 {
                 return Err("the package unpacks too large".to_string());
             }
-            let raw_name = entry.name().replace('/', "\\");
+            let name = entry.name().map_err(|e| format!("zip entry name: {e}"))?;
+            let raw_name = name.replace('/', "\\");
             if raw_name.is_empty()
                 || raw_name.starts_with('\\')
                 || raw_name.contains(':')
                 || raw_name.split('\\').any(|seg| seg == "..")
             {
-                return Err(format!(
-                    "the package has a path outside its folder: {}",
-                    entry.name()
-                ));
+                return Err(format!("the package has a path outside its folder: {name}"));
             }
             let top = raw_name.split('\\').next().unwrap_or("");
             if !allow_top(top) {
-                return Err(format!(
-                    "the package has a file it may not have: {}",
-                    entry.name()
-                ));
+                return Err(format!("the package has a file it may not have: {name}"));
             }
         }
 
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| format!("zip entry error: {e}"))?;
-            let rel = entry.name().replace('\\', "/");
+            let rel = entry
+                .name()
+                .map_err(|e| format!("zip entry name: {e}"))?
+                .replace('\\', "/");
             let dest = target.join(&rel);
             if entry.is_dir() || rel.ends_with('/') {
                 fs::create_dir_all(&dest).map_err(|e| format!("mkdir: {e}"))?;
@@ -471,6 +469,7 @@ impl PluginInstaller {
                 fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
             }
             let mut out = File::create(&dest).map_err(|e| format!("create extracted file: {e}"))?;
+            // zip 9 stops with an error when an entry unpacks to more than it declares.
             io::copy(&mut entry, &mut out).map_err(|e| format!("extract write: {e}"))?;
         }
 
@@ -671,6 +670,58 @@ mod tests {
         std::io::Write::write_all(&mut zip, b"MZ-test").unwrap();
         zip.finish().unwrap();
         PluginInstaller::file_sha256(path).unwrap()
+    }
+
+    #[test]
+    fn extract_zip_stops_when_an_entry_is_larger_than_it_declares() {
+        let tmp = tempfile::tempdir().unwrap();
+        let package = tmp.path().join("bad.nekoplugin");
+        let real = 1024 * 1024usize;
+        let mut zip = ZipWriter::new(File::create(&package).unwrap());
+        zip.start_file("plugin.exe", SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, &vec![0u8; real]).unwrap();
+        zip.finish().unwrap();
+        // Declare 10 bytes in both headers. The data still unpacks to 1 MiB.
+        let mut bytes = fs::read(&package).unwrap();
+        let central = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        for at in [22, central + 24] {
+            assert_eq!(bytes[at..at + 4], (real as u32).to_le_bytes());
+            bytes[at..at + 4].copy_from_slice(&10u32.to_le_bytes());
+        }
+        fs::write(&package, bytes).unwrap();
+
+        let target = tmp.path().join("out");
+        let result = PluginInstaller::extract_zip(&package, &target, &|_| true);
+        let written = fs::metadata(target.join("plugin.exe")).map_or(0, |m| m.len());
+        assert!(result.is_err() && written <= 10, "{result:?}, wrote {written} bytes");
+    }
+
+    #[test]
+    fn extract_zip_refuses_paths_outside_the_folder() {
+        for name in [
+            "../evil.txt",
+            "a/../../evil.txt",
+            "..\\evil.txt",
+            "/evil.txt",
+            "\\evil.txt",
+            "C:\\evil.txt",
+            "plugin.exe:stream",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let package = tmp.path().join("bad.nekoplugin");
+            let mut zip = ZipWriter::new(File::create(&package).unwrap());
+            let opts = SimpleFileOptions::default();
+            zip.start_file("plugin.json", opts).unwrap();
+            zip.start_file(name, opts).unwrap();
+            zip.finish().unwrap();
+
+            let target = tmp.path().join("out");
+            let err = PluginInstaller::extract_zip(&package, &target, &|_| true).unwrap_err();
+            assert!(err.contains("outside its folder"), "{name}: {err}");
+            // Every name is checked before the first file is written.
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{name}");
+            assert!(!tmp.path().join("evil.txt").exists(), "{name}");
+        }
     }
 
     #[test]

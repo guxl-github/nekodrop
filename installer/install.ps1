@@ -273,6 +273,47 @@ function Test-SupportedWifiCard($dev) {
           -not (Test-UnportedBe211 $dev.InstanceId $dev.FriendlyName))
 }
 
+# Windows on ARM64 runs x64 programs under emulation (the client and engine
+# start), but the AirDrop radio cannot run there: its register proxy is a UMDF
+# driver, and a driver must be native (the package carries only the x64 binary
+# and an NTamd64 INF; the ARM64 code integrity policy also refuses the locally
+# signed catalog). Such a PC gets the LAN-share-only install a PC with no
+# supported card already gets: Windows keeps the Wi-Fi card and the sharing
+# protocols that use the normal network stay available.
+function Test-Arm64Arch([string[]]$Architectures, [int[]]$ProcessorArchitectures = @()) {
+  foreach ($a in $Architectures) {
+    if ("$a" -match '^ARM64$') { return $true }
+  }
+  foreach ($code in $ProcessorArchitectures) {
+    # Win32_Processor.Architecture: 12 = ARM64 (9 = x64, 5 = 32-bit ARM).
+    if ($code -eq 12) { return $true }
+  }
+  return $false
+}
+function Test-Arm64Host {
+  # An x64-emulated process on ARM64 is told PROCESSOR_ARCHITECTURE=AMD64 (and
+  # has no PROCESSOR_ARCHITEW6432); an x86 one reports ARM64 there. The
+  # machine's own value under Session Manager is right in every process; if
+  # that lookup fails, warn and fall back to Win32_Processor.Architecture.
+  $machine = $null
+  $procArch = @()
+  try {
+    $machine = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE
+  } catch {
+    Write-Warning "Could not read machine PROCESSOR_ARCHITECTURE from registry: $($_.Exception.Message); falling back to Win32_Processor"
+  }
+  if (-not "$machine".Trim()) {
+    try {
+      $procArch = @(Get-CimInstance Win32_Processor -ErrorAction Stop |
+                    Where-Object { $null -ne $_.Architecture } |
+                    ForEach-Object { [int]$_.Architecture })
+    } catch {
+      Write-Warning "Could not query Win32_Processor.Architecture: $($_.Exception.Message)"
+    }
+  }
+  return (Test-Arm64Arch @($env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432, $machine) $procArch)
+}
+
 # Decide from the complete PnP snapshot. Unknown hardware is never handed
 # to an AWDL backend, even if its friendly name matches a supported card.
 function Get-RadioPlan($Devices) {
@@ -431,6 +472,24 @@ function Resolve-NekoModules([string]$Spec) {
 function Get-LanShareModules([string]$Spec, [bool]$Fresh) {
   if ($Fresh) { $Spec = 'localsend,quickshare,huaweishare,xiaomi,mta,mtav1,radar' }
   return (Resolve-NekoModules $Spec).Chosen
+}
+
+# True on a brand-new LAN-only install, or on ARM64 when recovering from an
+# earlier pre-fix install that aborted at the x64 driver step before creating
+# either the service or lan-share-only and left a default view-only modules.json
+# behind (e.g. ["radar"]). Upgrades of existing installs keep their choices.
+function Test-FreshLanModules([string]$Dir, [bool]$LanOnly, [bool]$HasService, [bool]$Arm64 = $false) {
+  if (-not $LanOnly) { return $false }
+  $modFile = Join-Path $Dir 'modules.json'
+  $exeFile = Join-Path $Dir 'nekodrop.exe'
+  if (!(Test-Path -LiteralPath $modFile) -and !(Test-Path -LiteralPath $exeFile)) { return $true }
+  if (-not $Arm64 -or $HasService -or (Test-Path -LiteralPath (Join-Path $Dir 'lan-share-only'))) { return $false }
+  if (!(Test-Path -LiteralPath $modFile)) { return $false }
+  try {
+    $list = @((Get-Content -LiteralPath $modFile -Raw | ConvertFrom-Json).modules | Where-Object { $_ })
+    $transports = @($list | Where-Object { $_ -in 'quickshare', 'huaweishare', 'xiaomi', 'localsend', 'mta', 'mtav1' })
+    return ($transports.Count -eq 0)
+  } catch { return $false }
 }
 
 function Get-NekoPayloadFiles([string]$Root) {
@@ -737,6 +796,250 @@ function Set-NekoServiceImage([string]$Exe, [string]$ServiceArgs) {
   $arguments = 'config {0} binPath= "\"{1}\"{2}"' -f $Service, $Exe, $ServiceArgs
   $config = Start-Process -FilePath "$env:SystemRoot\System32\sc.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
   if ($config.ExitCode -ne 0) { throw "sc.exe config $Service binPath exited $($config.ExitCode)" }
+}
+
+function Get-NekoPnpUtilPath {
+  if (-not [Environment]::Is64BitProcess -and (Test-Path "$env:WINDIR\sysnative\pnputil.exe")) {
+    return "$env:WINDIR\sysnative\pnputil.exe"
+  }
+  if (Test-Path "$env:WINDIR\System32\pnputil.exe") {
+    return "$env:WINDIR\System32\pnputil.exe"
+  }
+  return 'pnputil.exe'
+}
+
+function Invoke-NekoPnpUtil([string]$PnpUtil, [string[]]$Arguments) {
+  $keep = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $output = @(& $PnpUtil @Arguments 2>&1 | ForEach-Object { "$_" })
+    [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($output -join "`n").Trim() }
+  } catch {
+    [pscustomobject]@{ Exit = -1; Output = $_.Exception.Message }
+  } finally {
+    $ErrorActionPreference = $keep
+  }
+}
+
+# Enumerate nekodrop's own driver packages in DriverStore. Confirmed is $true
+# only when the store could be inspected completely; callers skip certificate
+# cleanup whenever Confirmed is $false.
+function Get-NekoDriverStoreInfs([string]$PnpUtil, [string]$InfDir = (Join-Path $env:windir 'INF')) {
+  $knownInfs = @('winawdl_regproxy.inf', 'nekodrop_winusb.inf')
+  $enum = Invoke-NekoPnpUtil $PnpUtil @('/enum-drivers', '/format', 'xml')
+  if ($enum.Exit -eq 0 -and $enum.Output) {
+    $store = $null
+    try { $store = [xml]$enum.Output } catch { $store = $null }
+    if ($store -and $null -ne $store.DocumentElement -and $store.DocumentElement.LocalName -eq 'PnpUtil') {
+      $infs = @($store.SelectNodes('/PnpUtil/Driver') |
+        Where-Object {
+          $orig = ("$($_.OriginalName)".Trim() -split '[\\/]')[-1]
+          ($orig -in $knownInfs) -and ("$($_.ProviderName)".Trim() -ieq 'winairdrop project') -and "$($_.DriverName)".Trim()
+        } |
+        ForEach-Object { "$($_.DriverName)".Trim() } |
+        Sort-Object -Unique)
+      return [pscustomobject]@{ Confirmed = $true; Infs = $infs }
+    }
+  }
+  # Fallback for older Windows 10 builds where pnputil lacks /format xml.
+  if (-not $InfDir -or -not (Test-Path -LiteralPath $InfDir -PathType Container)) {
+    return [pscustomobject]@{ Confirmed = $false; Infs = @() }
+  }
+  try {
+    $files = @(Get-ChildItem -LiteralPath $InfDir -Filter 'oem*.inf' -File -ErrorAction Stop)
+  } catch {
+    return [pscustomobject]@{ Confirmed = $false; Infs = @() }
+  }
+  $infs = @()
+  $allRead = $true
+  foreach ($f in $files) {
+    if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { $allRead = $false; continue }
+    try {
+      $t = Get-Content -LiteralPath $f.FullName -Raw -ErrorAction Stop
+      if ($t -match '(?i)(?:winawdl_regproxy|nekodrop_winusb)' -and $t -match '(?i)winairdrop project') {
+        $infs += $f.Name
+      }
+    } catch {
+      $allRead = $false
+    }
+  }
+  if (-not $allRead) {
+    return [pscustomobject]@{ Confirmed = $false; Infs = @() }
+  }
+  return [pscustomobject]@{ Confirmed = $true; Infs = @($infs | Sort-Object -Unique) }
+}
+
+function Get-NekoSigningCertInfo([string]$TargetDir, [string]$Subject) {
+  if (-not $TargetDir -or -not $Subject) {
+    return [pscustomobject]@{ Exists = $false; Valid = $false; Thumbprint = $null; Path = $null }
+  }
+  $cerPath = Join-Path $TargetDir 'driver\nekodrop-signing.cer'
+  if (-not (Test-Path -LiteralPath $cerPath -PathType Leaf)) {
+    return [pscustomobject]@{ Exists = $false; Valid = $false; Thumbprint = $null; Path = $cerPath }
+  }
+  try {
+    $item = Get-Item -LiteralPath $cerPath -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      Write-Warning "Refusing reparse point signing certificate: $cerPath"
+      return [pscustomobject]@{ Exists = $true; Valid = $false; Thumbprint = $null; Path = $cerPath }
+    }
+    $x509 = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
+    try {
+      if ($x509.Subject -eq $Subject -and $x509.Thumbprint) {
+        return [pscustomobject]@{ Exists = $true; Valid = $true; Thumbprint = $x509.Thumbprint; Path = $cerPath }
+      }
+    } finally {
+      $x509.Reset()
+    }
+  } catch {
+    Write-Warning "Could not read leftover signing certificate ${cerPath}: $($_.Exception.Message)"
+  }
+  return [pscustomobject]@{ Exists = $true; Valid = $false; Thumbprint = $null; Path = $cerPath }
+}
+
+function Get-NekoMachineCertificates([string]$StoreName) {
+  return @(Get-ChildItem "Cert:\LocalMachine\$StoreName" -ErrorAction Stop)
+}
+
+function Remove-NekoMachineCertificate([string]$CertPath) {
+  Remove-Item -LiteralPath $CertPath -ErrorAction Stop
+}
+
+function Invoke-NekoTapUninstall([string]$SourceDir) {
+  & (Join-Path $SourceDir 'setup-tap.ps1') -Uninstall | Out-Host
+}
+
+# Only ARM64 hosts can confirm that x64 AirDrop driver/certificate artifacts are
+# leftovers from a pre-fix install attempt. On x64 hosts that enter LAN-only
+# mode because a supported Wi-Fi card is temporarily absent, skip cleanup so
+# active drivers, certificates and TAP state stay intact.
+# Never pass /uninstall or /force to pnputil: if any driver package cannot be
+# deleted cleanly, or the driver store cannot be confirmed, keep the signing
+# certificate.
+function Clear-NekoArm64LeftoverDriver(
+  [bool]$Arm64,
+  [string]$TargetDir,
+  [string]$Subject = 'CN=nekodrop driver (signed on this PC)',
+  [string[]]$Stores = @('Root', 'TrustedPublisher')
+) {
+  $messages = @()
+  $removedInfs = @()
+  $failedInfs = @()
+  $removedCerts = @()
+  if (-not $Arm64) {
+    return [pscustomobject]@{
+      Skipped = $true; Reason = 'not-arm64'
+      RemovedInfs = @(); FailedInfs = @()
+      RemovedCerts = @(); CertsSkipped = $true; Messages = @()
+    }
+  }
+  $pnputil = Get-NekoPnpUtilPath
+  $enum = Get-NekoDriverStoreInfs $pnputil
+  if (-not $enum -or -not $enum.Confirmed) {
+    Write-Warning 'Could not confirm DriverStore state; skipping leftover AirDrop driver and certificate cleanup.'
+    return [pscustomobject]@{
+      Skipped = $true; Reason = 'driver-store-unconfirmed'
+      RemovedInfs = @(); FailedInfs = @()
+      RemovedCerts = @(); CertsSkipped = $true; Messages = @()
+    }
+  }
+  foreach ($oldInf in @($enum.Infs)) {
+    # Omit /uninstall and /force to match the upgrade path and never forcibly
+    # detach a driver that is still bound to a device.
+    $del = Invoke-NekoPnpUtil $pnputil @('/delete-driver', $oldInf)
+    if ($del.Exit -eq 0) {
+      $removedInfs += $oldInf
+      $messages += "    removed leftover AirDrop driver package $oldInf"
+    } else {
+      $failedInfs += $oldInf
+      Write-Warning "pnputil /delete-driver $oldInf exited $($del.Exit); keeping driver signing certificate"
+    }
+  }
+  if ($failedInfs.Count -gt 0) {
+    return [pscustomobject]@{
+      Skipped = $false; Reason = 'driver-remove-failed'
+      RemovedInfs = $removedInfs; FailedInfs = $failedInfs
+      RemovedCerts = @(); CertsSkipped = $true; Messages = $messages
+    }
+  }
+  $cerInfo = Get-NekoSigningCertInfo $TargetDir $Subject
+  if ($cerInfo.Exists -and -not $cerInfo.Valid) {
+    Write-Warning 'Could not verify leftover signing certificate thumbprint; keeping driver signing certificate.'
+    return [pscustomobject]@{
+      Skipped = $false; Reason = 'cert-unconfirmed'
+      RemovedInfs = $removedInfs; FailedInfs = @()
+      RemovedCerts = @(); CertsSkipped = $true; Messages = $messages
+    }
+  }
+  $cerThumbprint = if ($cerInfo.Valid) { $cerInfo.Thumbprint } else { $null }
+  if (-not $cerThumbprint) {
+    # Removing a driver package does not tell which certificate signed it, and
+    # the subject is the same on every install: without a thumbprint keep them all.
+    $removedAny = $removedInfs.Count -gt 0
+    return [pscustomobject]@{
+      Skipped = -not $removedAny
+      Reason = if ($removedAny) { 'cert-unknown' } else { 'no-confirmed-leftover' }
+      RemovedInfs = $removedInfs; FailedInfs = @()
+      RemovedCerts = @(); CertsSkipped = $true; Messages = $messages
+    }
+  }
+  $certErrors = $false
+  foreach ($storeName in $Stores) {
+    try {
+      $certs = @(Get-NekoMachineCertificates $storeName | Where-Object {
+        $_.Subject -eq $Subject -and $_.Thumbprint -eq $cerThumbprint
+      })
+      foreach ($c in $certs) {
+        Remove-NekoMachineCertificate $c.PSPath
+        $removedCerts += "$storeName\$($c.Thumbprint)"
+        $messages += "    removed leftover driver certificate from LocalMachine\$storeName ($($c.Thumbprint))"
+      }
+    } catch {
+      $certErrors = $true
+      Write-Warning "Could not clean up leftover driver certificate in LocalMachine\${storeName}: $($_.Exception.Message)"
+    }
+  }
+  if (-not $certErrors -and $cerInfo.Valid -and $cerInfo.Path) {
+    Remove-Item -LiteralPath $cerInfo.Path -Force -ErrorAction SilentlyContinue
+  }
+  return [pscustomobject]@{
+    Skipped = $false; Reason = if ($certErrors) { 'cert-remove-failed' } else { 'cleaned' }
+    RemovedInfs = $removedInfs; FailedInfs = @()
+    RemovedCerts = $removedCerts; CertsSkipped = $false; Messages = $messages
+  }
+}
+
+function Clear-NekoArm64LeftoverTap([bool]$Arm64, [string]$SourceDir, [string]$TapMarkerPath) {
+  if (-not $Arm64) {
+    return [pscustomobject]@{ Skipped = $true; Removed = $false; Reason = 'not-arm64'; Messages = @() }
+  }
+  if (-not $TapMarkerPath -or -not (Test-Path -LiteralPath $TapMarkerPath -PathType Leaf)) {
+    return [pscustomobject]@{ Skipped = $true; Removed = $false; Reason = 'no-marker'; Messages = @() }
+  }
+  try {
+    $item = Get-Item -LiteralPath $TapMarkerPath -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      Write-Warning "Refusing reparse point TAP marker: $TapMarkerPath"
+      return [pscustomobject]@{ Skipped = $true; Removed = $false; Reason = 'reparse-marker'; Messages = @() }
+    }
+    $raw = ([string](Get-Content -LiteralPath $TapMarkerPath -Raw -ErrorAction Stop)).Trim()
+    $parsed = [guid]::Empty
+    if (-not [guid]::TryParse($raw, [ref]$parsed)) {
+      Write-Warning 'TAP marker does not contain a valid adapter GUID; skipping TAP removal.'
+      return [pscustomobject]@{ Skipped = $true; Removed = $false; Reason = 'invalid-marker'; Messages = @() }
+    }
+  } catch {
+    Write-Warning "Could not read TAP marker ${TapMarkerPath}: $($_.Exception.Message)"
+    return [pscustomobject]@{ Skipped = $true; Removed = $false; Reason = 'unreadable-marker'; Messages = @() }
+  }
+  try {
+    Invoke-NekoTapUninstall $SourceDir
+    Remove-Item -LiteralPath $TapMarkerPath -Force -ErrorAction SilentlyContinue
+    return [pscustomobject]@{ Skipped = $false; Removed = $true; Reason = 'cleaned'; Messages = @() }
+  } catch {
+    Write-Warning "Could not remove previously created nekodrop TAP adapter: $($_.Exception.Message)"
+    return [pscustomobject]@{ Skipped = $false; Removed = $false; Reason = 'uninstall-failed'; Messages = @() }
+  }
 }
 
 if ($SelfTest) {
@@ -1153,6 +1456,217 @@ if ($SelfTest) {
     if (-not (Get-RadioPlan @($candidate)).LanOnly) { $fail += "unsafe radio match: $($candidate.InstanceId)" }
   }
   if (-not (Get-RadioPlan @()).LanOnly) { $fail += 'no wireless device: expected LAN mode' }
+  # An ARM64 PC is LAN-share-only whatever card it has; x64 hosts keep AirDrop.
+  # PROCESSOR_ARCHITECTURE reads AMD64 in an x64-emulated process on ARM64 and
+  # PROCESSOR_ARCHITEW6432 is empty there, so machine arch and CIM fallback 12
+  # must be recognised; 32-bit ARM (5 / 'ARM') does not claim ARM64.
+  if (-not (Test-Arm64Arch @('ARM64')) -or -not (Test-Arm64Arch @('x86', 'ARM64')) -or
+      -not (Test-Arm64Arch @('AMD64', '') @(12)) -or
+      (Test-Arm64Arch @('ARM') @(5)) -or (Test-Arm64Arch @('AMD64') @(9)) -or
+      (Test-Arm64Arch @('AMD64', 'x86')) -or (Test-Arm64Arch @())) {
+    $fail += 'ARM64 host detection'
+  }
+  $lanTmp = Join-Path $env:TEMP ('nekodrop-lan-selftest-' + [guid]::NewGuid().ToString('N'))
+  try {
+    New-Item -ItemType Directory -Path $lanTmp -Force | Out-Null
+    if (-not (Test-FreshLanModules $lanTmp $true $false)) { $fail += 'fresh LAN dir not detected' }
+    if (Test-FreshLanModules $lanTmp $false $false) { $fail += 'non-LAN dir treated as fresh LAN' }
+    [IO.File]::WriteAllText((Join-Path $lanTmp 'nekodrop.exe'), '', (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText((Join-Path $lanTmp 'modules.json'), '{"modules":["radar"]}', (New-Object Text.UTF8Encoding $false))
+    if (Test-FreshLanModules $lanTmp $true $false $false) { $fail += 'x64 install without marker overwrote modules' }
+    if (-not (Test-FreshLanModules $lanTmp $true $false $true)) { $fail += 'ARM64 incomplete first install did not get LAN transports' }
+    if (Test-FreshLanModules $lanTmp $true $true $true) { $fail += 'install with existing service overwrote modules' }
+    [IO.File]::WriteAllText((Join-Path $lanTmp 'lan-share-only'), 'ok', (New-Object Text.UTF8Encoding $false))
+    if (Test-FreshLanModules $lanTmp $true $false $true) { $fail += 'existing LAN-only install overwrote deliberate removals' }
+    Remove-Item -LiteralPath (Join-Path $lanTmp 'lan-share-only') -Force
+    [IO.File]::WriteAllText((Join-Path $lanTmp 'modules.json'), '{"modules":["localsend","radar"]}', (New-Object Text.UTF8Encoding $false))
+    if (Test-FreshLanModules $lanTmp $true $false $true) { $fail += 'install with existing transport overwrote modules' }
+  } finally {
+    Remove-Item -LiteralPath $lanTmp -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  # Offline tests for LAN-only leftover cleanup:
+  # 1) x64 host with no detected supported adapter must never clean driver/cert/TAP.
+  # 2) ARM64 cleanup must omit /uninstall and /force and keep certificates if driver deletion fails.
+  # 3) Unconfirmed DriverStore or missing/corrupt leftover markers must skip certificate removal.
+  $cleanupTmp = Join-Path $env:TEMP ('nekodrop-cleanup-selftest-' + [guid]::NewGuid().ToString('N'))
+  try {
+    $drvDir = Join-Path $cleanupTmp 'driver'
+    New-Item -ItemType Directory -Path $drvDir -Force | Out-Null
+    $cerFile = Join-Path $drvDir 'nekodrop-signing.cer'
+    [IO.File]::WriteAllText($cerFile, 'not-a-real-cert', (New-Object Text.UTF8Encoding $false))
+    $tapMarkerFile = Join-Path $cleanupTmp 'installer-created-tap.guid'
+    $tapGuid = '11111111-2222-3333-4444-555555555555'
+    [IO.File]::WriteAllText($tapMarkerFile, $tapGuid, (New-Object Text.UTF8Encoding $false))
+    $corruptCer = Get-NekoSigningCertInfo $cleanupTmp 'CN=fixture'
+    if (-not $corruptCer.Exists -or $corruptCer.Valid) {
+      $fail += 'corrupt signing cert file should be marked exists but invalid'
+    }
+    & {
+      $fixtureSubject = 'CN=fixture'
+      $fixtureStores = @('Root', 'TrustedPublisher')
+      $state = @{
+        Xml = ''
+        EnumExit = 0
+        FailInfs = @()
+        Certs = @(
+          [pscustomobject]@{ Subject = $fixtureSubject; Thumbprint = 'AAA111'; PSPath = 'Root\AAA111' },
+          [pscustomobject]@{ Subject = $fixtureSubject; Thumbprint = 'BBB222'; PSPath = 'Root\BBB222' }
+        )
+        CerInfo = [pscustomobject]@{ Exists = $true; Valid = $true; Thumbprint = 'AAA111'; Path = $cerFile }
+        PnpCalls = (New-Object 'System.Collections.Generic.List[string]')
+        CertReads = 0
+        RemovedCerts = (New-Object 'System.Collections.Generic.List[string]')
+        TapCalls = 0
+        TapThrows = $false
+      }
+      function Get-NekoPnpUtilPath { 'pnputil-fixture' }
+      function Invoke-NekoPnpUtil([string]$PnpUtil, [string[]]$Arguments) {
+        $state.PnpCalls.Add(($Arguments -join ' '))
+        if ($Arguments.Count -ge 1 -and $Arguments[0] -eq '/enum-drivers') {
+          return [pscustomobject]@{ Exit = $state.EnumExit; Output = $state.Xml }
+        }
+        if ($Arguments -contains '/uninstall' -or $Arguments -contains '/force') {
+          throw "Forbidden pnputil arguments: $($Arguments -join ' ')"
+        }
+        if ($Arguments.Count -eq 2 -and $Arguments[0] -eq '/delete-driver') {
+          $code = if ($state.FailInfs -contains $Arguments[1]) { 259 } else { 0 }
+          return [pscustomobject]@{ Exit = $code; Output = '' }
+        }
+        throw "Unexpected pnputil call: $($Arguments -join ' ')"
+      }
+      function Get-NekoSigningCertInfo([string]$TargetDir, [string]$Subject) { return $state.CerInfo }
+      function Get-NekoMachineCertificates([string]$StoreName) {
+        $state.CertReads++
+        return @($state.Certs | ForEach-Object {
+          [pscustomobject]@{ Subject = $_.Subject; Thumbprint = $_.Thumbprint; PSPath = "$StoreName\$($_.Thumbprint)" }
+        })
+      }
+      function Remove-NekoMachineCertificate([string]$CertPath) { $state.RemovedCerts.Add($CertPath) }
+      function Invoke-NekoTapUninstall([string]$SourceDir) {
+        $state.TapCalls++
+        if ($state.TapThrows) { throw 'tap uninstall failed' }
+      }
+
+      $sampleXml = '<PnpUtil><Driver><DriverName>oem12.inf</DriverName><OriginalName>winawdl_regproxy.inf</OriginalName><ProviderName>winairdrop project</ProviderName></Driver><Driver><DriverName>oem13.inf</DriverName><OriginalName>nekodrop_winusb.inf</OriginalName><ProviderName>winairdrop project</ProviderName></Driver><Driver><DriverName>oem99.inf</DriverName><OriginalName>other.inf</OriginalName><ProviderName>other vendor</ProviderName></Driver></PnpUtil>'
+
+      # Case 1: x64 host with no detected supported adapter (LanOnly=$true, Arm64=$false).
+      $x64NoCardPlan = Get-RadioPlan @()
+      $x64Arm64 = Test-Arm64Arch @('AMD64') @(9)
+      if (-not $x64NoCardPlan.LanOnly -or $x64Arm64) { throw 'x64 no-card fixture precondition failed' }
+      $state.Xml = $sampleXml
+      $rX64 = Clear-NekoArm64LeftoverDriver -Arm64 $x64Arm64 -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+      $tX64 = Clear-NekoArm64LeftoverTap -Arm64 $x64Arm64 -SourceDir $cleanupTmp -TapMarkerPath $tapMarkerFile
+      if (-not $rX64.Skipped -or $rX64.Reason -ne 'not-arm64' -or -not $rX64.CertsSkipped -or
+          $state.PnpCalls.Count -ne 0 -or $state.CertReads -ne 0 -or $state.RemovedCerts.Count -ne 0 -or
+          -not (Test-Path -LiteralPath $cerFile -PathType Leaf)) {
+        throw 'x64 host without detected adapter must skip driver and certificate cleanup'
+      }
+      if (-not $tX64.Skipped -or $tX64.Reason -ne 'not-arm64' -or $state.TapCalls -ne 0 -or
+          -not (Test-Path -LiteralPath $tapMarkerFile -PathType Leaf)) {
+        throw 'x64 host without detected adapter must skip TAP cleanup'
+      }
+
+      # Case 2: ARM64 driver removal fails -> no /uninstall /force and keep certificate.
+      $state.PnpCalls.Clear(); $state.RemovedCerts.Clear(); $state.CertReads = 0
+      $state.Xml = $sampleXml; $state.EnumExit = 0; $state.FailInfs = @('oem13.inf')
+      $rFail = Clear-NekoArm64LeftoverDriver -Arm64 $true -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+      if ($rFail.Reason -ne 'driver-remove-failed' -or -not $rFail.CertsSkipped -or
+          ($rFail.RemovedInfs -join ',') -ne 'oem12.inf' -or ($rFail.FailedInfs -join ',') -ne 'oem13.inf' -or
+          $state.CertReads -ne 0 -or $state.RemovedCerts.Count -ne 0 -or
+          -not (Test-Path -LiteralPath $cerFile -PathType Leaf)) {
+        throw 'driver deletion failure must keep driver signing certificates and cer marker'
+      }
+      if (($state.PnpCalls -join ';') -ne '/enum-drivers /format xml;/delete-driver oem12.inf;/delete-driver oem13.inf') {
+        throw "unexpected pnputil calls on failure case: $($state.PnpCalls -join ';')"
+      }
+
+      # Case 3: DriverStore enumeration fallback and unconfirmed store skip cleanup.
+      $state.PnpCalls.Clear(); $state.RemovedCerts.Clear(); $state.CertReads = 0
+      $state.Xml = ''; $state.EnumExit = 1; $state.FailInfs = @()
+      $fakeInfDir = Join-Path $cleanupTmp 'inf-fallback'
+      New-Item -ItemType Directory -Path $fakeInfDir -Force | Out-Null
+      [IO.File]::WriteAllText((Join-Path $fakeInfDir 'oem10.inf'), "CatalogFile = winawdl_regproxy.cat`nProvider = `"winairdrop project`"", (New-Object Text.UTF8Encoding $false))
+      [IO.File]::WriteAllText((Join-Path $fakeInfDir 'oem11.inf'), "CatalogFile = other.cat`nProvider = `"Other Vendor`"", (New-Object Text.UTF8Encoding $false))
+      $fallback = Get-NekoDriverStoreInfs 'pnputil-fixture' $fakeInfDir
+      if (-not $fallback.Confirmed -or ($fallback.Infs -join ',') -ne 'oem10.inf') {
+        throw "INF fallback enumeration mismatch: $($fallback.Confirmed) / $($fallback.Infs -join ',')"
+      }
+      $missingInfDir = Join-Path $cleanupTmp 'no-such-inf-dir'
+      $unconfirmed = Get-NekoDriverStoreInfs 'pnputil-fixture' $missingInfDir
+      if ($unconfirmed.Confirmed) { throw 'missing INF dir should not be confirmed' }
+      & {
+        function Get-NekoDriverStoreInfs([string]$PnpUtil) { [pscustomobject]@{ Confirmed = $false; Infs = @() } }
+        $rUnconf = Clear-NekoArm64LeftoverDriver -Arm64 $true -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+        if (-not $rUnconf.Skipped -or $rUnconf.Reason -ne 'driver-store-unconfirmed' -or
+            -not $rUnconf.CertsSkipped -or $state.RemovedCerts.Count -ne 0) {
+          throw 'unconfirmed DriverStore must skip driver and certificate cleanup'
+        }
+      }
+
+      # Case 4: Empty DriverStore XML (<PnpUtil/>) confirmed, no cer marker -> cannot confirm leftover, skip cert sweep.
+      $state.PnpCalls.Clear(); $state.RemovedCerts.Clear(); $state.CertReads = 0
+      $state.Xml = '<PnpUtil/>'; $state.EnumExit = 0
+      $state.CerInfo = [pscustomobject]@{ Exists = $false; Valid = $false; Thumbprint = $null; Path = $cerFile }
+      $rNone = Clear-NekoArm64LeftoverDriver -Arm64 $true -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+      if (-not $rNone.Skipped -or $rNone.Reason -ne 'no-confirmed-leftover' -or
+          $state.CertReads -ne 0 -or $state.RemovedCerts.Count -ne 0) {
+        throw 'ARM64 with no confirmed driver or cer marker must skip certificate sweep'
+      }
+
+      # Case 5: Corrupt cer marker -> skip cert sweep.
+      $state.PnpCalls.Clear(); $state.RemovedCerts.Clear(); $state.CertReads = 0
+      $state.CerInfo = [pscustomobject]@{ Exists = $true; Valid = $false; Thumbprint = $null; Path = $cerFile }
+      $rCorrupt = Clear-NekoArm64LeftoverDriver -Arm64 $true -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+      if ($rCorrupt.Reason -ne 'cert-unconfirmed' -or -not $rCorrupt.CertsSkipped -or $state.RemovedCerts.Count -ne 0) {
+        throw 'corrupt signing cer marker must keep certificates'
+      }
+
+      # Case 6: ARM64 confirmed leftover -> safe delete succeeds, only matching thumbprint removed, unrelated BBB222 kept.
+      $state.PnpCalls.Clear(); $state.RemovedCerts.Clear(); $state.CertReads = 0
+      $state.Xml = $sampleXml; $state.EnumExit = 0; $state.FailInfs = @()
+      $state.CerInfo = [pscustomobject]@{ Exists = $true; Valid = $true; Thumbprint = 'AAA111'; Path = $cerFile }
+      $rOk = Clear-NekoArm64LeftoverDriver -Arm64 $true -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+      if ($rOk.Reason -ne 'cleaned' -or $rOk.CertsSkipped -or
+          ($rOk.RemovedInfs -join ',') -ne 'oem12.inf,oem13.inf' -or
+          ($state.RemovedCerts -join ',') -ne 'Root\AAA111,TrustedPublisher\AAA111' -or
+          (Test-Path -LiteralPath $cerFile)) {
+        throw "ARM64 confirmed cleanup mismatch: $($rOk.Reason) / $($state.RemovedCerts -join ',')"
+      }
+
+      # Case 6b: the driver packages go, but no .cer says which certificate signed
+      # them -> both certificates with our subject stay.
+      $state.PnpCalls.Clear(); $state.RemovedCerts.Clear(); $state.CertReads = 0
+      $state.CerInfo = [pscustomobject]@{ Exists = $false; Valid = $false; Thumbprint = $null; Path = $cerFile }
+      $rNoCer = Clear-NekoArm64LeftoverDriver -Arm64 $true -TargetDir $cleanupTmp -Subject $fixtureSubject -Stores $fixtureStores
+      if ($rNoCer.Reason -ne 'cert-unknown' -or $rNoCer.Skipped -or -not $rNoCer.CertsSkipped -or
+          ($rNoCer.RemovedInfs -join ',') -ne 'oem12.inf,oem13.inf' -or $state.RemovedCerts.Count -ne 0) {
+        throw 'without a signing thumbprint every certificate must stay'
+      }
+
+      # Case 7: ARM64 TAP marker validation, failure retention and success cleanup.
+      $badTapMarker = Join-Path $cleanupTmp 'bad-tap.guid'
+      [IO.File]::WriteAllText($badTapMarker, 'not-a-guid', (New-Object Text.UTF8Encoding $false))
+      $tBad = Clear-NekoArm64LeftoverTap -Arm64 $true -SourceDir $cleanupTmp -TapMarkerPath $badTapMarker
+      if (-not $tBad.Skipped -or $tBad.Reason -ne 'invalid-marker' -or $state.TapCalls -ne 0 -or
+          -not (Test-Path -LiteralPath $badTapMarker -PathType Leaf)) {
+        throw 'invalid TAP marker should skip TAP removal'
+      }
+      $state.TapThrows = $true
+      $tFail = Clear-NekoArm64LeftoverTap -Arm64 $true -SourceDir $cleanupTmp -TapMarkerPath $tapMarkerFile
+      if ($tFail.Removed -or $tFail.Reason -ne 'uninstall-failed' -or $state.TapCalls -ne 1 -or
+          -not (Test-Path -LiteralPath $tapMarkerFile -PathType Leaf)) {
+        throw 'failed TAP removal must keep TAP marker for retry'
+      }
+      $state.TapThrows = $false
+      $tOk = Clear-NekoArm64LeftoverTap -Arm64 $true -SourceDir $cleanupTmp -TapMarkerPath $tapMarkerFile
+      if (-not $tOk.Removed -or $tOk.Reason -ne 'cleaned' -or $state.TapCalls -ne 2 -or
+          (Test-Path -LiteralPath $tapMarkerFile)) {
+        throw 'successful ARM64 TAP removal should clear marker'
+      }
+    }
+  } finally {
+    Remove-Item -LiteralPath $cleanupTmp -Recurse -Force -ErrorAction SilentlyContinue
+  }
   $mixed = Get-RadioPlan @($unknown, $ax, $ac3165)
   if ($mixed.LanOnly -or $mixed.Cards.Count -ne 1 -or $mixed.Cards[0].InstanceId -ne $ax.InstanceId) { $fail += 'mixed adapter selection' }
   $wcn7850 = Dev 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01' 'Qualcomm FastConnect 7800 Wi-Fi 7 High Band Simultaneous (HBS) Network Adapter'
@@ -1335,9 +1849,14 @@ function Step($what, [scriptblock]$do) {
 $pnpAll = @(Get-PnpDevice -PresentOnly -ErrorAction Stop)
 $plan = Get-RadioPlan $pnpAll
 $supportedCards = $plan.Cards
-$lanShareOnly = $plan.LanOnly
+$arm64 = Test-Arm64Host
+$lanShareOnly = $plan.LanOnly -or $arm64
 if ($lanShareOnly) {
-  'No supported AirDrop adapter. Keeping Windows networking; other sharing protocols remain available.'
+  if ($arm64) {
+    'Windows on ARM64: the AirDrop radio is x64-only and cannot run here. Keeping Windows networking; LAN sharing protocols remain available.'
+  } else {
+    'No supported AirDrop adapter. Keeping Windows networking; other sharing protocols remain available.'
+  }
 }
 
 # Verify in staging before stopping the installed service or replacing any binary.
@@ -1409,7 +1928,8 @@ Step 'stop an earlier service' {
 }
 $freshLan = $false
 if ("$Modules".Trim() -eq 'auto') {
-  $freshLan = $lanShareOnly -and !(Test-Path -LiteralPath (Join-Path $Target 'modules.json')) -and !(Test-Path -LiteralPath (Join-Path $Target 'nekodrop.exe'))
+  $hasExistingSvc = [bool](Get-Service $Service -ErrorAction SilentlyContinue)
+  $freshLan = Test-FreshLanModules $Target $lanShareOnly $hasExistingSvc $arm64
   $auto = Get-AutoModules $Target
   $Modules = $auto.Spec
   if ($freshLan) { '  modules: new Windows networking install' } else { "  modules: $($auto.Why)" }
@@ -1528,6 +2048,12 @@ Step "copy to $Target" {
 if ($lanShareOnly) {
   'Driver'
   '  skipped: Windows retains the adapter. No AirDrop driver or driver certificate is installed.'
+  if ($arm64) {
+    Step 'clean up confirmed leftover AirDrop driver package and signing certificate' {
+      $cleanup = Clear-NekoArm64LeftoverDriver -Arm64 $arm64 -TargetDir $Target -Subject $CertSubject -Stores $TrustStores
+      $cleanup.Messages
+    }
+  }
 } else {
 'Driver'
 # Upgrades just removed the legacy executable. Point an existing service at
@@ -1634,13 +2160,7 @@ Step 'sign the driver packages (register proxy, WinUSB) with a certificate made 
   }
 }
 Step 'add the driver packages to the store (binds nothing)' {
-  $pnputil = if (-not [Environment]::Is64BitProcess -and (Test-Path "$env:WINDIR\sysnative\pnputil.exe")) {
-    "$env:WINDIR\sysnative\pnputil.exe"
-  } elseif (Test-Path "$env:WINDIR\System32\pnputil.exe") {
-    "$env:WINDIR\System32\pnputil.exe"
-  } else {
-    'pnputil.exe'
-  }
+  $pnputil = Get-NekoPnpUtilPath
   # Remove stale winawdl_regproxy packages from earlier installs so repeated upgrades
   # do not accumulate dozens of oemNN.inf copies in DriverStore (#598). Omit /force
   # and /uninstall so any package still bound to an active device is left untouched.
@@ -1685,6 +2205,15 @@ Step 'add the driver packages to the store (binds nothing)' {
 'Network'
 if ($lanShareOnly) {
   '  TAP adapter skipped: LAN share protocols use the existing Windows network interface.'
+  if ($arm64) {
+    $tapMarker = Join-Path $env:ProgramData 'nekodrop\installer-created-tap.guid'
+    if (Test-Path -LiteralPath $tapMarker -PathType Leaf) {
+      Step 'remove previously created nekodrop TAP adapter' {
+        $tapCleanup = Clear-NekoArm64LeftoverTap -Arm64 $arm64 -SourceDir $Source -TapMarkerPath $tapMarker
+        $tapCleanup.Messages
+      }
+    }
+  }
 } else {
   Step "nekodrop's own TAP adapter (DHCP) for Wi-Fi beside AirDrop" {
     try { & "$Source\setup-tap.ps1" -TapSetup "$Source\tap-windows.exe" | Out-Host }

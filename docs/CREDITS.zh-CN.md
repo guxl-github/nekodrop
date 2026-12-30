@@ -74,6 +74,7 @@ nekodrop 是在其他开源项目的基础上做的。这里写清楚哪些是**
 | [zed-industries/gpui](https://github.com/zed-industries/zed)（`gpui` crate） | Apache-2.0 | GPU 加速的原生 Rust 桌面 UI 框架 | `rust/crates/nekodrop-gpui/`（`v3.3.4+` 正式版桌面客户端） |
 | winawdl 的 `airdrop/` | MIT | 早期（`v3.2.x` 及之前）Python AirDrop 引擎与协议实现参考 | `v3.3+` 已以 Rust 原生重写为 `rust/crates/nekodrop-airdrop/` 并合入 `nekodrop-engine.exe` |
 | [JungyoKim/WirDrop](https://github.com/JungyoKim/WirDrop) | MIT | Apple ID 登录（`appleid`、`appleid-anisette`）：Apple 登录、向 aidc.apple.com 申请 AirDrop 证书、读取 iCloud 通讯录。`installer/nekodrop_identity.py` 参照了它的身份目录格式和 owly-airdrop（MIT）的确认记录 / 哈希处理 | `appleid\appleid.exe`、`appleid\appleid-anisette.exe`，从源码编译，打了一个补丁（`scripts/patch-appleid.py`：手机号默认 +86） |
+| [t4t5/owly](https://github.com/t4t5/owly) `owly-airdrop`（取自 WirDrop 内附的版本） | MIT，Copyright (c) 2026 T4T5 | 核对 AirDrop 发送方确实拥有所示 Apple ID：记录签名、到 Apple Root CA 的证书链 | 改写后用于 `rust/crates/nekodrop-airdrop/src/proof.rs` |
 | [seemoo-lab/owl](https://github.com/seemoo-lab/owl) | GPL-3.0 | `awdld` 里的 AWDL 实现 | 经由 winawdl |
 | [TakeruF/androp](https://github.com/TakeruF/androp)（`e16323d`） | GPL-3.0-only | 华为分享（Huawei Share）的局域网协议实现参考与独立进程：CoAP 发现、RSA 身份、AES-GCM、DFile 收发 | 独立编译为 `nekodrop-huaweishare.exe`（`rust/crates/nekodrop-huaweishare/`，GPL-3.0）；许可证与声明随安装包放在 `licenses\` |
 | [adityatelange/quickshare-cli-py](https://github.com/adityatelange/quickshare-cli-py)（`891c73b`） | MIT | Google Quick Share 的局域网协议实现参考（mDNS、UKEY2 加密握手与收发） | `v3.3+` 已用 Rust 原生重写为 `rust/crates/nekodrop-quickshare/` 并合入 `nekodrop-engine.exe`；保留上游许可声明 |

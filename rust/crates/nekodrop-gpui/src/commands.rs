@@ -56,7 +56,7 @@ pub(crate) mod packs {
         let mut total = 0;
         for i in 0..zip.len().min(64) {
             let Ok(mut file) = zip.by_index(i) else { continue };
-            let name = file.name().to_owned();
+            let Ok(name) = file.name().map(|n| n.into_owned()) else { continue };
             let font = name.starts_with("fonts/");
             if file.is_dir()
                 || !(font || name.starts_with("assets/") || matches!(name.as_str(), "theme.json" | "styles.css"))

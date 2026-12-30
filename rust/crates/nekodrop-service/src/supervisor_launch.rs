@@ -28,11 +28,17 @@ impl SupervisorInner {
 impl Supervisor {
     pub(super) fn launch(&self, epoch: u64, requested: i32, now: Instant) -> Result<()> {
         self.wait_restore();
-        let (old, traits, generation) = {
+        let radio_alive = self.hw.alive(true);
+        let (old, traits, generation, native_retry, continuing_proxy) = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {
                 return Ok(());
             }
+            // An already running proxy session may restart its radio without
+            // pretending that its native driver recovered. Failed starts and
+            // a fresh service instance do not inherit this permission.
+            let continuing_proxy = radio_alive && s.state == RadioState::On
+                && s.rt.proxy_ready && s.rt.card.is_some() && !s.rt.hold;
             s.state = RadioState::Starting;
             // A new launch after terminal failure gets its own budget.
             // Scheduled retries, including the one repair restart, keep theirs.
@@ -58,7 +64,8 @@ impl Supervisor {
             s.rt.unicast = None;
             s.rt.unhandled_at = None;
             s.rt.unhandled_count = 0;
-            (s.rt.card.clone(), s.traits(), generation)
+            let native_retry = s.rt.native_retry_epoch.take() == Some(epoch);
+            (s.rt.card.clone(), s.traits(), generation, native_retry, continuing_proxy)
         };
         self.publish();
         let (clean, needs_recovery) = self.stop_radio(traits, generation, epoch);
@@ -90,6 +97,12 @@ impl Supervisor {
         if c.profile.chip == crate::card_catalog::ChipKind::Mt792x || !card::bound_to_our_proxy(&c) {
             self.check_card_off_bus(&c, epoch)?;
         }
+        let continuing_proxy = continuing_proxy && clean
+            && self.hw.find(Some(&c.instance_id)).is_some_and(|d| {
+                d.instance_id.eq_ignore_ascii_case(&c.instance_id)
+                    && d.started && d.problem == 0 && card::taken_by_our_proxy(&d)
+            });
+        self.check_power_cycle_required(&c, epoch, native_retry || continuing_proxy)?;
         let concurrent = {
             let mut s = self.lock();
             if s.rt.epoch != epoch {

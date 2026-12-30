@@ -68,50 +68,55 @@
   <sub>Real hardware: stock iPhone (no app installed) ↔ Windows 11 with a built-in Intel AX201, Wi-Fi online throughout.</sub>
 </p>
 
-## v3.7.4 Stable · What changed since 3.6.5
+## v3.8.6 Stable · What changed since 3.7.4
 
-An animated nekodrop wordmark, themes that can change almost everything, networking modes shown as pictures, and a safer hand-back of your Wi-Fi card. New cards: AC 9260 and RTL8851BU. The AC 9560 can now stay online during AirDrop.
+Fixes a security issue where a device using the same name could pass as one you always accept, so please update. Also new: screen reader and keyboard support, more Wi-Fi security types alongside AirDrop, safer recovery on MT7921 / MT7922, and LAN sharing on ARM64 PCs.
 
 <details>
-<summary><strong>Full upgrade notes</strong> · Interface, themes, Wi-Fi cards, networking, Android sharing</summary>
+<summary><strong>Full upgrade notes</strong> · Security, interface, networking, Wi-Fi cards, setup</summary>
 
-**Upgrading from v3.6.5** brings together the previews v3.6.6 to v3.7.3 and this release.
+**Upgrading from v3.7.4** brings together the previews v3.8.0 to v3.8.5 and this release.
 
-#### New in this release
+#### Security fix, please update
 
-- **The wordmark follows the weight of the theme**: the default look has thin lines, so the word in the title bar is thinner, smaller and softer. Themes with thick borders, such as the pixel ones, use the bold word, and the rest fall in between.
-- **The transfer speed on the radar is no longer cut off**: when there is no room under a device, only the progress is shown. The list view still shows the speed.
-- **A safer hand-back of the card** (#804, #806, thanks @YoungSx): when the original driver is in place but did not start, nekodrop restarts the device instead of installing the driver again. If an MT7921 or MT7922 reports only while stopping that it dropped off the bus, that is remembered too: nekodrop leaves the card alone, asks you to unplug the power, and carries on once the card is back.
+- “Always accept” for AirDrop only looked at the name and model a sender gives, so another device using the same name could send files without a prompt. nekodrop now also checks the Apple ID certificate issued by Apple, and accepts automatically only when name, model and Apple ID all match. Devices already on your list need no action: an entry is completed the next time that device sends and passes the check. Devices whose Apple ID can't be verified always ask and no longer show “Always accept”.
+- Automatic acceptance for Contacts Only now requires the same check. Thanks to the user who reported this privately.
+- Update ZIP, zbus and other dependencies, with a weekly check for known vulnerabilities. Extraction stops when an entry is larger than it declares (#865, #866, #867, thanks @tomacco).
 
-#### Interface and themes
+#### Interface and accessibility
 
-- The icon and name in the title bar are now one animated wordmark. Its two o's are cat eyes that show starting, ready, transfers, success, failure and pauses. Click it for a single menu that replaces the former two.
-- Themes can change shapes, outlines, shadows, icons, backgrounds, the radar, font and motion as well as colours. In Settings → General you can swap single items for your own pictures and export the result. The store has categories and its first themes, and AI assistants can list and apply themes.
-- The four networking modes have plain names and a picture each: Wi-Fi and AirDrop together, AirDrop only when sharing, AirDrop only, and AirDrop off (#749).
-- Double-click a module or theme to install it. Dropped files and the right-click menu share one send window, history opens in the main window, and touch screens bring up the touch keyboard. Thanks @loikuan for the detailed report (#771).
+- Screen readers now work with the sidebar, nearby devices, incoming requests, transfers, history, settings and the Wi-Fi list, and everything there can be used from the keyboard. Incoming requests focus Decline first.
+- Click outside the home panel opened from the tray to dismiss it (#817). Settings → General offers “Quit when closing the Home panel”, off by default (#842, thanks @abdellatifmht).
+- The title bar close button shows a themed background on hover (#870, thanks @abdellatifmht).
+- Stalled transfers no longer show an old speed, and history sizes are more accurate when files and folders are sent together (#848, thanks @charleszhang309).
 
-#### AirDrop and Wi-Fi cards
+#### Networking
 
-- nekodrop shows ready only once AirDrop has started. Apple devices disappear less often when their Bluetooth address changes, retries and synchronization are better, and iPhones also see PCs with little room for Bluetooth adverts (#720, #725, #726, #730, #760, thanks @yanritian).
-- **Intel:** The AC 9560 (8086:A370) can stay on Wi-Fi during AirDrop, experimental (#799, thanks @tfytdyit). New: AC 9260 (8086:2526) with AirDrop only when sharing (#777, thanks @huangkezhe). BE200 slows down less on large sends and keeps web pages quicker. BE201 sends aggregated frames by default and causes less idle mouse lag (#744, #751, #695, #709, thanks @Zhanyuanium).
-- **Realtek:** New USB card RTL8851BU, rated Gold (#775, #779, #798, thanks @WYCJames000). Fixed RTL8821CE / RTL8821CU not being found or failing to transfer (#694).
-- **MediaTek:** Fixed receive stalls and duplicate packets on some cards. With several Apple devices nearby, one saving power no longer affects a transfer with another (#721–#723, #783, thanks @Starship30).
-- **Qualcomm:** WCN7850 adds the 80001EAC board and no longer leaks a large amount of memory at each start (#743, #766, thanks @linyusenzz).
-- Qualcomm and MediaTek cards pick the AirDrop starting channel from your country or region (#758, thanks @chn-mx).
+- Wi-Fi and AirDrop together supports more kinds of security: WPA3-SAE H2E, GCMP and WAPI, plus enterprise, WEP, WPA and TKIP settings taken from Windows. Networks with a web sign-in can be opened from the Wi-Fi view. See [network compatibility](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand-en).
 
-#### Networking and hand-back
+#### Wi-Fi cards
 
-- After an unclean shutdown, nekodrop checks at startup and tries to return the card. Static IP, DNS and advanced properties are saved and restored per card, and a PC with a cable plugged in also goes back to its Wi-Fi after a transfer (#719, #718, #727, #779).
-- With Wi-Fi and AirDrop together, the connection keeps the Public or Private setting from Windows, or your own choice. The Clash helper restarts by itself (#757, thanks @gavinzhangth). Radmin VPN no longer counts as a wired connection (#753, thanks @Shigz007).
+- **Intel AC 9560** (8086:A370) no longer needs a router on channel 6, 44 or 149 to stay online during AirDrop (#815, thanks @LLuptak), and is now rated Platinum (#809, thanks @tfytdyit).
+- **MT7921 / MT7922:** Better initialization, resets during channel changes and handling of out-of-order frames. If nekodrop can't confirm that the card stopped safely, automatic restarts and driver switching pause (#826, #835, #839, thanks @YoungSx).
+- When a card is stuck at Code 10, its recovery state survives service restarts, which avoids repeated attempts. Unpinning a channel restores automatic selection (#803, #829, thanks @YoungSx).
 
-#### Android sharing and files
+#### Sharing and files
 
-- **Xiaomi Share:** Finds a same-account phone over Bluetooth when it is missing, prefers Wi-Fi automatically, and no longer drops large files in Everyone mode (#800, #746, #761, thanks @elysia703, @bighamx, @yanritian).
-- **MTA v1:** Sending from the PC sets up a real Wi-Fi Direct group and offers the details again when the phone has not joined. Fixed the garbled PC name on Honor phones (#735, #739, #750, thanks @TongWei-TV).
-- HEIC to JPG keeps the capture time, camera details, location and wide colours, and a new mode converts photos to JPEG while videos keep their format (#790, #793, #724, thanks @Everyone-Woohoo). The location is part of the JPG, so check before you pass one on.
-- Setup retries another way when Windows refuses the driver certificate, and the log names the address and reason when a firmware download fails (#787, #762).
+- Change how AirDrop and plugin output is read to address crashes shortly after startup (#822, thanks @nitori258).
+- Huawei Share now honors automatic acceptance for Everyone (#827, thanks @xiaweiii).
+- Fix UTF-16 link shortcuts that were not recognized, long web address shortcuts that lost their extension, and mismatched numbering for Live Photo pairs with dots in the name (#852, #853, #854, thanks @charleszhang309).
 
-[All commits from v3.6.5 to v3.7.4](https://github.com/zheznanohana/nekodrop/compare/v3.6.5...v3.7.4) · [Notes for v3.6.5 and earlier](CHANGELOG.md)
+#### Setup
+
+- On Windows on ARM64, Setup now installs LAN sharing only instead of stopping at the driver step, and Settings no longer reports that the service is not running (#857, #858, thanks @redreamality).
+- If system components fail to install, Setup reports the error and exits instead of showing a success page (#845, #847).
+
+#### AI assistants and plugins
+
+- AI assistants can work with devices and transfers, the clipboard, history, settings, cards, plugins and updates. While **Allow changes** is active they no longer ask each time; read-only access leaves out device names, clipboard contents and history paths. File selections are checked before sending, with a prompt to archive folders as ZIP files (#830, thanks @YoungSx).
+- Plugin pages can give buttons, switches and inputs spoken names with `ariaLabel`.
+
+[All commits from v3.7.4 to v3.8.6](https://github.com/zheznanohana/nekodrop/compare/v3.7.4...v3.8.6) · [Notes for v3.7.4 and earlier](CHANGELOG.md)
 
 [![如何反馈 Bug · NekoDrop](docs/screenshots/feedback-guide-zh.png)](docs/screenshots/feedback-window-zh.png)
 
@@ -145,7 +150,7 @@ Starting with `v3.3.0`, nekodrop **drops the legacy C# WPF client and .NET runti
 - **Native Windows Fluent polish & unified sidebar UX:** First-class **Mica / Mica Alt / Acrylic** backdrops (respecting system transparency and High Contrast), instant System / Dark / Light switching, live card corner-radius adjustment, and custom theme packs. Home and Settings live in one expandable panel that slides cleanly away from the taskbar with non-linear animations, alongside Radar / List / Grid and a "Finder-like" AirDrop view.
 - **Rich Windows notifications:** Incoming photos render inline previews, videos extract thumbnails, and Bilibili (`b23.tv`) / YouTube links fetch titles and cover art — accept, decline, open, or copy straight from the notification.
 
-> **v3.5.4** is the current stable release. Install over your existing version to keep settings, accounts, history and plugins. The previous WPF client is still available at [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
+> **v3.8.6** is the current stable release. Install over your existing version to keep settings, accounts, history and plugins. The previous WPF client is still available at [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
 
 ## AI assistant · MCP ([v3.5.0 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0))
 

@@ -289,12 +289,21 @@ fn unpack_entries(
         if entry.is_symlink() {
             return Err("unexpected ZIP entry".into());
         }
-        let path = entry.enclosed_name().ok_or("invalid ZIP path")?;
-        let name = path
-            .file_name()
-            .ok_or("invalid ZIP name")?
-            .to_string_lossy()
-            .into_owned();
+        // Not enclosed_name(): since zip 9 it refuses names that Windows forbids,
+        // such as "12:30.png". Only the last part is used, and commit() cleans it.
+        let path = entry.name()?.replace('\\', "/");
+        let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+        if drive
+            || path.starts_with('/')
+            || path.contains('\0')
+            || path.split('/').any(|part| part == "..")
+        {
+            return Err("invalid ZIP path".into());
+        }
+        let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+        if name.is_empty() {
+            return Err("invalid ZIP name".into());
+        }
         let len = entry.size();
         remaining = remaining.checked_sub(len).ok_or("unexpected ZIP size")?;
         if allow_olive && is_olive_archive(&name) {
@@ -879,4 +888,68 @@ fn unpack_olive_live_photo_archive() {
         .path()
         .join("314b5e7c-78b3-40fb-8720-9e924ae21ec4@olive.zip")
         .exists());
+}
+
+#[cfg(test)]
+fn zip_with(entries: &[(&str, &[u8])]) -> fs::File {
+    let mut file = tempfile::tempfile().unwrap();
+    let mut zip = ZipWriter::new(&mut file);
+    for (name, data) in entries {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+    file.rewind().unwrap();
+    file
+}
+
+#[cfg(test)]
+#[test]
+fn unpack_never_writes_outside_the_folder() {
+    for name in ["../evil.txt", "a/../../evil.txt", "..\\evil.txt", "/evil.txt", "C:\\evil.txt"] {
+        let dest = tempfile::tempdir().unwrap();
+        let result = unpack(&Job::default(), zip_with(&[(name, b"x")]), dest.path(), 1024);
+        assert!(result.is_err(), "{name}: {result:?}");
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0, "{name}");
+    }
+}
+
+// Android allows names that Windows does not. One such name must not stop the
+// whole transfer: the file is saved under a cleaned name.
+#[cfg(test)]
+#[test]
+fn unpack_keeps_files_whose_names_windows_forbids() {
+    for name in ["Screenshot 12:30.png", "what?.png", "aux.txt", "trailing. "] {
+        let dest = tempfile::tempdir().unwrap();
+        let file = zip_with(&[(name, b"x"), ("plain.txt", b"y")]);
+        let saved = unpack(&Job::default(), file, dest.path(), 1024)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(saved.len(), 2, "{name}");
+        assert_eq!(fs::read(dest.path().join(&saved[0])).unwrap(), b"x", "{name}");
+        assert_eq!(saved[1], "plain.txt");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unpack_refuses_symlinks_and_keeps_nothing() {
+    let mut file = tempfile::tempfile().unwrap();
+    let mut zip = ZipWriter::new(&mut file);
+    zip.start_file("first.txt", SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"x").unwrap();
+    zip.add_symlink("link", "../outside", SimpleFileOptions::default()).unwrap();
+    zip.finish().unwrap();
+    file.rewind().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    assert!(unpack(&Job::default(), file, dest.path(), 1024).is_err());
+    assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn unpack_refuses_more_data_than_announced() {
+    let dest = tempfile::tempdir().unwrap();
+    let big = vec![0u8; 4096];
+    assert!(unpack(&Job::default(), zip_with(&[("big.bin", &big)]), dest.path(), 1024).is_err());
+    assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
 }

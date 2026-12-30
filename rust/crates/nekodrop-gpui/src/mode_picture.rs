@@ -60,9 +60,13 @@ pub fn fallback(wifi: &Value) -> Option<&'static str> {
     })
 }
 
-/// False for the simultaneous mode when the card in use cannot do it. An older
-/// service does not say, and a PC without a known card keeps every choice.
+/// False for the simultaneous mode when the card in use cannot do it, and
+/// false for all AirDrop modes in LAN-share-only installs. An older service
+/// does not say, and a PC without a known card keeps every choice.
 pub fn selectable(wifi: &Value, mode: &str) -> bool {
+    if wifi["lanOnly"] == true {
+        return false;
+    }
     mode != "concurrent" || wifi["concurrentSupported"] != false
 }
 
@@ -175,6 +179,8 @@ mod tests {
         let wifi = json!({"concurrentSupported":false});
         assert!(!selectable(&wifi, "concurrent"));
         assert!(["ondemand", "dedicated", "off"].iter().all(|m| selectable(&wifi, m)));
+        let lan = json!({"lanOnly":true,"mode":"off"});
+        assert!(ORDER.iter().all(|m| !selectable(&lan, m)));
     }
 
     #[::core::prelude::v1::test]

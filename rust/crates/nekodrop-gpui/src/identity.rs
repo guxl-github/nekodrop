@@ -750,8 +750,8 @@ impl Render for Login {
             .child(icon(22., 20., "\u{e77b}", 13., INK))
             .child(strong(txt(38., 20., 337., title.clone(), 13., INK)))
             .child(at(0., 39., 420., 1.).bg(rgb(EDGE)))
-            .child(click(
-                at(380., 0., 40., 39.).child(icon(18., 20., "\u{e8bb}", 10., SUB)),
+            .child(press(
+                caption_close(at(380., 0., 40., 39.), 18., 20., 10.),
                 1,
                 cx,
                 |_, w, _| w.remove_window(),

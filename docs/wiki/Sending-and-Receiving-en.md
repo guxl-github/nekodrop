@@ -31,7 +31,7 @@ The tray icon reflects live state — amber when waiting for your confirmation a
 
 **Received text:** Enable *Auto-copy received text to clipboard* under **Settings → Network & receiving** so incoming plain text and Apple Notes copy straight to your clipboard.
 
-**Trusted devices:** Devices marked **Always accept** appear in Settings and can be removed anytime.
+**Trusted devices:** Devices marked **Always accept** appear in Settings and can be removed anytime. nekodrop checks the name, the model and the sender's Apple ID (only a hash of it is stored on this PC), so another device using the same name still asks. Devices without a verified Apple ID don't offer **Always accept**.
 
 ## PC → iPhone / Mac (sending)
 

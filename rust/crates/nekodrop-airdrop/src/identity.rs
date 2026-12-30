@@ -10,8 +10,10 @@
 use nekodrop_appleid_tpm::KEY_REFERENCE;
 use regex::bytes::Regex;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{ClientConfig, DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -254,17 +256,12 @@ fn der_integer(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn load_pem(cert: &Path, key: &Path) -> Result<Chain, IdentityError> {
-    let e = |x: std::io::Error| IdentityError(x.to_string());
-    let certs: Vec<_> = rustls_pemfile::certs(&mut std::io::BufReader::new(
-        std::fs::File::open(cert).map_err(e)?,
-    ))
-    .collect::<Result<_, _>>()
-    .map_err(e)?;
-    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(
-        std::fs::File::open(key).map_err(e)?,
-    ))
-    .map_err(e)?
-    .ok_or_else(|| IdentityError("no key".into()))?;
+    let e = |x: pem::Error| IdentityError(x.to_string());
+    let certs = CertificateDer::pem_file_iter(cert)
+        .map_err(e)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(e)?;
+    let key = PrivateKeyDer::from_pem_file(key).map_err(e)?;
     if certs.is_empty() {
         return Err(IdentityError("no certificate".into()));
     }
@@ -511,14 +508,23 @@ pub fn alt_dsid(blob: &[u8]) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Snapshot {
     pub(crate) record: Option<Vec<u8>>,
+    /// The record matches a contact. Anyone can copy a record, so this only decides
+    /// whether to answer, never whether to accept.
     pub(crate) contact: bool,
+    /// The Apple ID the sender proved on this connection (proof::sender).
+    pub(crate) account: Option<String>,
+    /// That proven Apple ID is the owner's or a contact's.
+    pub(crate) proven_contact: bool,
 }
 
-pub(crate) fn snapshot(sender: Option<&[u8]>) -> Option<Snapshot> {
-    let Some(id) = apple() else { return Some(Snapshot::default()) };
+pub(crate) fn snapshot(sender: Option<&[u8]>, chain: &[CertificateDer<'_>]) -> Option<Snapshot> {
+    let proven = crate::proof::sender(chain, sender);
+    let account = proven.as_ref().map(|p| p.id.clone());
+    let Some(id) = apple() else { return Some(Snapshot { account, ..Snapshot::default() }) };
     let record = id.record();
     let contact = id.contact_with(record.as_deref(), sender);
-    (contact || !id.contacts_only).then_some(Snapshot { record, contact })
+    let proven_contact = proven.is_some_and(|p| id.contact_with(record.as_deref(), Some(&p.record)));
+    (contact || !id.contacts_only).then_some(Snapshot { record, contact, account, proven_contact })
 }
 
 /// Whether the receiver answers this sender: always for Everyone; for
@@ -635,7 +641,7 @@ pub fn server_config(keys_dir: &Path) -> Result<Arc<ServerConfig>, IdentityError
     let builder = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| IdentityError(e.to_string()))?
-        .with_no_client_auth();
+        .with_client_cert_verifier(Arc::new(AirDropVerifier));
     if let Some(apple) = apple().filter(|a| a.tpm) {
         let resolver = rustls::sign::SingleCertAndKey::from(apple.tpm_certified_key()?);
         return Ok(Arc::new(tune_server(
@@ -744,6 +750,45 @@ impl ServerCertVerifier for AirDropVerifier {
     }
 }
 
+/// Ask senders for a certificate, as Apple's receivers do, but require none and accept any:
+/// an iPhone presents its Apple ID one with /Ask, others have none. Holding the key is
+/// proved here; what the certificate is worth, proof::sender decides.
+impl ClientCertVerifier for AirDropVerifier {
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+    fn verify_client_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        Ok(ClientCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        ServerCertVerifier::verify_tls12_signature(self, msg, cert, sig)
+    }
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        ServerCertVerifier::verify_tls13_signature(self, msg, cert, sig)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        ServerCertVerifier::supported_verify_schemes(self)
+    }
+}
+
 /// Some receivers (iPhone 7 on iOS 15.8.3, #555) still send a self-signed
 /// certificate with a 1024-bit RSA key. The ring provider that rustls uses here
 /// only verifies RSA keys of 2048 bits and more, so the handshake signature of
@@ -834,6 +879,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn load_pem_skips_other_sections_and_reports_missing_parts() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("nd-pem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        self_signed(&dir).unwrap();
+        let (cert, key) = (dir.join(CERTIFICATE), dir.join(KEY));
+        let both = std::fs::read_to_string(&cert).unwrap() + &std::fs::read_to_string(&key).unwrap();
+        let bundle = dir.join("bundle.pem");
+        std::fs::write(&bundle, both).unwrap();
+
+        // One file holding the certificate and the key works for both arguments.
+        let (certs, _) = load_pem(&bundle, &bundle).unwrap();
+        assert_eq!(certs, load_pem(&cert, &key).unwrap().0);
+        // A file without the wanted part is an error, not an empty identity.
+        assert!(load_pem(&key, &key).is_err());
+        assert!(load_pem(&cert, &cert).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
     fn invalid_tpm_identity_is_not_treated_as_a_legacy_identity() {
@@ -864,6 +930,43 @@ mod tests {
             .0
             .contains("invalid TPM key reference"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Senders are asked for a certificate, and get in with any or none.
+    #[tokio::test]
+    async fn senders_connect_with_and_without_a_certificate() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("nd-client-cert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let server = server_config(&dir).unwrap();
+        for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+            for present in [false, true] {
+                let builder = ClientConfig::builder_with_provider(provider())
+                    .with_protocol_versions(versions)
+                    .unwrap()
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(AirDropVerifier));
+                let client = if present {
+                    let (certs, key) = self_signed(&dir).unwrap();
+                    builder.with_client_auth_cert(certs, key).unwrap()
+                } else {
+                    builder.with_no_client_auth()
+                };
+                let (a, b) = tokio::io::duplex(1 << 16);
+                let (accepted, connected) = tokio::join!(
+                    tokio_rustls::TlsAcceptor::from(server.clone()).accept(a),
+                    tokio_rustls::TlsConnector::from(Arc::new(client))
+                        .connect(ServerName::try_from("airdrop.local").unwrap(), b),
+                );
+                connected.unwrap();
+                let tls = accepted.unwrap();
+                let chain = tls.get_ref().1.peer_certificates().unwrap_or_default();
+                assert_eq!(chain.len(), present as usize);
+                assert!(crate::proof::sender(chain, Some(b"record")).is_none());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A self-signed 1024-bit RSA certificate like the one an iPhone on iOS 15

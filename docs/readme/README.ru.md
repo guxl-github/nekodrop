@@ -68,50 +68,33 @@
   <sub>Реальное железо: стоковый iPhone (без приложений) ↔ Windows 11 со встроенной Intel AX201, Wi-Fi работает непрерывно.</sub>
 </p>
 
-## v3.7.4 Stable · Что изменилось с версии 3.6.5
+## v3.8.6 Stable · Что изменилось с версии 3.7.4
 
-Анимированная надпись nekodrop, темы, которые меняют почти всё, режимы сети с картинками и более надёжный возврат карты Wi-Fi системе. Новые карты: AC 9260 и RTL8851BU. AC 9560 теперь может оставаться в сети во время работы AirDrop.
+Исправлена проблема безопасности: устройство с тем же именем могло выдать себя за то, от которого вы всегда принимаете файлы. Рекомендуем обновиться. Добавлены поддержка программ чтения с экрана, новые типы защиты Wi-Fi и обмен по локальной сети на ПК с ARM64.
 
 <details>
-<summary><strong>Подробный список изменений</strong> · Интерфейс, темы, карты Wi-Fi, сеть, обмен с Android</summary>
+<summary><strong>Подробный список изменений</strong> · Безопасность, интерфейс, сеть, карты Wi-Fi, установка</summary>
 
-**Обновление с v3.6.5** включает всё из предварительных версий v3.6.6–v3.7.3 и из этого выпуска.
+**Обновление с v3.7.4** включает всё из предварительных версий v3.8.0–v3.8.5 и из этого выпуска.
 
-#### Новое в этой версии
+#### Исправление безопасности, обновление рекомендуется всем
 
-- **Логотип-надпись подстраивается под толщину линий темы**: в стандартном оформлении линии тонкие, поэтому надпись в заголовке окна стала тоньше, меньше и мягче по цвету. В темах с толстыми рамками, например пиксельных, она жирная, в остальных — нечто среднее.
-- **Скорость передачи на радаре больше не обрезается**: если под устройством не хватает места, показывается только прогресс. В виде списка скорость видна, как и раньше.
-- **Более надёжный возврат карты системе** ([#804](https://github.com/zheznanohana/nekodrop/issues/804), [#806](https://github.com/zheznanohana/nekodrop/issues/806), спасибо [YoungSx](https://github.com/YoungSx)): если штатный драйвер на месте, но не запустился, nekodrop перезапускает устройство, а не устанавливает драйвер заново. Если MT7921 или MT7922 только при остановке сообщает, что пропала с шины, это тоже запоминается: nekodrop не трогает карту, просит отключить питание компьютера и продолжает работу, когда карта вернётся.
+- Функция «Всегда принимать» для AirDrop сверяла только имя и модель, которые сообщает отправитель, поэтому другое устройство с тем же именем могло передать файлы без запроса. Теперь проверяется и сертификат Apple ID, выданный Apple: файлы принимаются автоматически, только если совпадают имя, модель и Apple ID. Добавленные ранее устройства не нужно добавлять заново: запись дополнится при следующей передаче, прошедшей проверку. Если Apple ID проверить нельзя, запрос появляется каждый раз.
+- Автоматический приём от контактов теперь требует такой же проверки. Спасибо пользователю, который сообщил о проблеме конфиденциально.
+- Обновлены ZIP, zbus и другие зависимости, известные уязвимости проверяются каждую неделю ([#865](https://github.com/zheznanohana/nekodrop/issues/865), [#866](https://github.com/zheznanohana/nekodrop/issues/866), [#867](https://github.com/zheznanohana/nekodrop/issues/867), спасибо [tomacco](https://github.com/tomacco)).
 
-#### Интерфейс и темы
+#### Основные изменения
 
-- Значок и название в заголовке окна объединены в одну анимированную надпись. Две буквы «o» в ней — кошачьи глаза: они показывают запуск, готовность, передачу, успех, ошибку и паузу. По нажатию открывается единое меню вместо двух прежних.
-- Темы теперь меняют не только цвета, но и формы, контуры, тени, значки, фон, радар, шрифт и анимацию. В разделе «Настройки → Общие» можно заменить отдельные элементы своими картинками и экспортировать результат. В магазине появились категории и первые темы, а ИИ-ассистенты могут просматривать и применять темы.
-- Четыре режима сети получили понятные названия и картинки: «Wi-Fi и AirDrop вместе», «AirDrop только при обмене», «Только AirDrop, без Wi-Fi» и «AirDrop выключен» ([#749](https://github.com/zheznanohana/nekodrop/issues/749)).
-- Модули и темы устанавливаются двойным щелчком. Перетаскивание файлов и контекстное меню используют общее окно отправки, история открывается в главном окне, а на сенсорных экранах появляется сенсорная клавиатура. Спасибо [loikuan](https://github.com/loikuan) за подробный отзыв ([#771](https://github.com/zheznanohana/nekodrop/issues/771)).
+- **Доступность:** интерфейс поддерживает программы чтения с экрана и управление с клавиатуры.
+- **Окно:** главная панель, открытая из трея, закрывается щелчком снаружи ([#817](https://github.com/zheznanohana/nekodrop/issues/817)). В настройках появился выход из программы при закрытии главной панели, по умолчанию он выключен ([#842](https://github.com/zheznanohana/nekodrop/issues/842), спасибо [abdellatifmht](https://github.com/abdellatifmht)).
+- **Сеть:** в режиме «Wi-Fi и AirDrop вместе» добавлены WPA3-SAE H2E, GCMP и WAPI, а также корпоративные сети и настройки WEP, WPA и TKIP из Windows.
+- **Intel AC 9560** (8086:A370) остаётся в сети на любом канале роутера ([#815](https://github.com/zheznanohana/nekodrop/issues/815), спасибо [LLuptak](https://github.com/LLuptak)), уровень повышен до Platinum ([#809](https://github.com/zheznanohana/nekodrop/issues/809), спасибо [tfytdyit](https://github.com/tfytdyit)).
+- **MT7921 / MT7922:** улучшены инициализация, сброс при смене канала и приём кадров не по порядку. Состояние восстановления карты сохраняется после перезапуска службы ([#803](https://github.com/zheznanohana/nekodrop/issues/803), [#826](https://github.com/zheznanohana/nekodrop/issues/826), [#829](https://github.com/zheznanohana/nekodrop/issues/829), [#835](https://github.com/zheznanohana/nekodrop/issues/835), [#839](https://github.com/zheznanohana/nekodrop/issues/839), спасибо [YoungSx](https://github.com/YoungSx)).
+- **Передача:** изменено чтение данных движка AirDrop из-за сбоев после запуска ([#822](https://github.com/zheznanohana/nekodrop/issues/822), спасибо [nitori258](https://github.com/nitori258)). Huawei Share учитывает автоматический приём от всех ([#827](https://github.com/zheznanohana/nekodrop/issues/827), спасибо [xiaweiii](https://github.com/xiaweiii)). Исправлены ярлыки ссылок и нумерация Live Photo ([#852](https://github.com/zheznanohana/nekodrop/issues/852), [#853](https://github.com/zheznanohana/nekodrop/issues/853), [#854](https://github.com/zheznanohana/nekodrop/issues/854), спасибо [charleszhang309](https://github.com/charleszhang309)).
+- **Установка:** на Windows on ARM64 автоматически устанавливается только обмен по локальной сети ([#857](https://github.com/zheznanohana/nekodrop/issues/857), [#858](https://github.com/zheznanohana/nekodrop/issues/858), спасибо [redreamality](https://github.com/redreamality)). При ошибке установки компонентов установщик больше не сообщает об успехе ([#845](https://github.com/zheznanohana/nekodrop/issues/845), [#847](https://github.com/zheznanohana/nekodrop/issues/847)).
+- **ИИ-ассистенты** могут работать с передачами, буфером обмена, историей, настройками, картами, плагинами и обновлениями.
 
-#### AirDrop и карты Wi-Fi
-
-- nekodrop показывает готовность только после того, как AirDrop действительно запустился. Устройства Apple реже пропадают из списка при смене Bluetooth-адреса, улучшены повторные попытки и синхронизация, а iPhone теперь видит и те ПК, где мало места для Bluetooth-объявлений ([#720](https://github.com/zheznanohana/nekodrop/issues/720), [#725](https://github.com/zheznanohana/nekodrop/issues/725), [#726](https://github.com/zheznanohana/nekodrop/issues/726), [#730](https://github.com/zheznanohana/nekodrop/issues/730), [#760](https://github.com/zheznanohana/nekodrop/issues/760), спасибо [yanritian](https://github.com/yanritian)).
-- **Intel:** AC 9560 (8086:A370) может оставаться в сети Wi-Fi во время работы AirDrop, экспериментально ([#799](https://github.com/zheznanohana/nekodrop/issues/799), спасибо [tfytdyit](https://github.com/tfytdyit)). Новая карта: AC 9260 (8086:2526), AirDrop только при обмене ([#777](https://github.com/zheznanohana/nekodrop/issues/777), спасибо [huangkezhe](https://github.com/huangkezhe)). BE200 меньше теряет скорость при отправке больших файлов, а веб-страницы при этом открываются быстрее. BE201 по умолчанию отправляет агрегированные кадры и реже вызывает подтормаживание мыши в простое ([#744](https://github.com/zheznanohana/nekodrop/issues/744), [#751](https://github.com/zheznanohana/nekodrop/issues/751), [#695](https://github.com/zheznanohana/nekodrop/issues/695), [#709](https://github.com/zheznanohana/nekodrop/issues/709), спасибо [Zhanyuanium](https://github.com/Zhanyuanium)).
-- **Realtek:** новая USB-карта RTL8851BU, уровень Gold ([#775](https://github.com/zheznanohana/nekodrop/issues/775), [#779](https://github.com/zheznanohana/nekodrop/issues/779), [#798](https://github.com/zheznanohana/nekodrop/issues/798), спасибо [WYCJames000](https://github.com/WYCJames000)). Исправлено: RTL8821CE / RTL8821CU могли не обнаруживаться или не передавать файлы ([#694](https://github.com/zheznanohana/nekodrop/issues/694)).
-- **MediaTek:** исправлены остановки приёма и дублирование пакетов на некоторых картах. Если рядом несколько устройств Apple, переход одного из них в энергосбережение больше не мешает передаче с другим ([#721](https://github.com/zheznanohana/nekodrop/issues/721)–[#723](https://github.com/zheznanohana/nekodrop/issues/723), [#783](https://github.com/zheznanohana/nekodrop/issues/783), спасибо [Starship30](https://github.com/Starship30)).
-- **Qualcomm:** для WCN7850 добавлена плата 80001EAC; исправлена большая утечка памяти при каждом запуске ([#743](https://github.com/zheznanohana/nekodrop/issues/743), [#766](https://github.com/zheznanohana/nekodrop/issues/766), спасибо [linyusenzz](https://github.com/linyusenzz)).
-- Карты Qualcomm и MediaTek выбирают начальный канал AirDrop по вашей стране или региону ([#758](https://github.com/zheznanohana/nekodrop/issues/758), спасибо [chn-mx](https://github.com/chn-mx)).
-
-#### Сеть и возврат карты
-
-- После аварийного выключения nekodrop при запуске системы проверяет состояние карты и пытается её вернуть. Статический IP, DNS и дополнительные параметры сохраняются и восстанавливаются отдельно для каждой карты, а ПК с подключённым кабелем после передачи тоже возвращается в свою сеть Wi-Fi ([#719](https://github.com/zheznanohana/nekodrop/issues/719), [#718](https://github.com/zheznanohana/nekodrop/issues/718), [#727](https://github.com/zheznanohana/nekodrop/issues/727), [#779](https://github.com/zheznanohana/nekodrop/issues/779)).
-- В режиме «Wi-Fi и AirDrop вместе» сохраняется тип сети Windows (общедоступная или частная) либо выбранный вами. Помощник для Clash перезапускается сам ([#757](https://github.com/zheznanohana/nekodrop/issues/757), спасибо [gavinzhangth](https://github.com/gavinzhangth)). Radmin VPN больше не считается проводным подключением ([#753](https://github.com/zheznanohana/nekodrop/issues/753), спасибо [Shigz007](https://github.com/Shigz007)).
-
-#### Обмен с Android и файлы
-
-- **Xiaomi Share:** находит по Bluetooth телефон с тем же аккаунтом, если его нет в списке, автоматически предпочитает Wi-Fi и больше не обрывает передачу больших файлов в режиме «Все» ([#800](https://github.com/zheznanohana/nekodrop/issues/800), [#746](https://github.com/zheznanohana/nekodrop/issues/746), [#761](https://github.com/zheznanohana/nekodrop/issues/761), спасибо [elysia703](https://github.com/elysia703), [bighamx](https://github.com/bighamx), [yanritian](https://github.com/yanritian)).
-- **MTA v1:** при отправке с ПК создаётся настоящая группа Wi-Fi Direct, а если телефон не подключился, данные для подключения предлагаются снова. Исправлено искажённое имя ПК на телефонах Honor ([#735](https://github.com/zheznanohana/nekodrop/issues/735), [#739](https://github.com/zheznanohana/nekodrop/issues/739), [#750](https://github.com/zheznanohana/nekodrop/issues/750), спасибо [TongWei-TV](https://github.com/TongWei-TV)).
-- При преобразовании HEIC в JPG сохраняются время съёмки, данные камеры, место и широкий цветовой охват; новый режим переводит фото в JPEG, а видео оставляет в исходном формате ([#790](https://github.com/zheznanohana/nekodrop/issues/790), [#793](https://github.com/zheznanohana/nekodrop/issues/793), [#724](https://github.com/zheznanohana/nekodrop/issues/724), спасибо [Everyone-Woohoo](https://github.com/Everyone-Woohoo)). Место съёмки записывается в JPG, поэтому проверяйте файл, прежде чем пересылать его.
-- Если Windows отклоняет сертификат драйвера, установщик пробует другой способ, а при неудачной загрузке прошивки в журнал записываются адрес и причина ([#787](https://github.com/zheznanohana/nekodrop/issues/787), [#762](https://github.com/zheznanohana/nekodrop/issues/762)).
-
-[Все коммиты от v3.6.5 до v3.7.4](https://github.com/zheznanohana/nekodrop/compare/v3.6.5...v3.7.4) · [Описания v3.6.5 и более ранних версий](../../CHANGELOG.md)
+[Все коммиты от v3.7.4 до v3.8.6](https://github.com/zheznanohana/nekodrop/compare/v3.7.4...v3.8.6) · [Описания v3.7.4 и более ранних версий](../../CHANGELOG.md)
 
 </details>
 
@@ -140,7 +123,7 @@
 - **Эффекты Windows Fluent и единая боковая панель:** нативная поддержка **Mica / Mica Alt / Acrylic** (с учётом системной прозрачности и высокой контрастности), мгновенное переключение Системная / Тёмная / Светлая тема, живая настройка скругления карточек и пакеты тем. Главная и Настройки объединены в одно плавно раскрывающееся окно, доступны радар / список / сетка и вид «как в Finder».
 - **Расширенные уведомления Windows:** предпросмотр фото, обложки видео, заголовки и превью ссылок Bilibili (`b23.tv`) и YouTube — принять, отклонить, открыть или скопировать можно прямо из уведомления.
 
-> Текущая стабильная версия — **v3.7.4**. Установка поверх предыдущей версии сохраняет настройки, учётные записи, историю и плагины. Прежний клиент WPF доступен в выпуске [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
+> Текущая стабильная версия — **v3.8.6**. Установка поверх предыдущей версии сохраняет настройки, учётные записи, историю и плагины. Прежний клиент WPF доступен в выпуске [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
 
 ## ИИ-ассистент · MCP ([v3.5.0 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0))
 

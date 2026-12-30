@@ -1223,7 +1223,11 @@ async fn run(
                     }
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{
-                            for command in args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))? {
+                            let commands = args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))?;
+                            if d.core.lan_only() && !commands.is_empty() {
+                                return Err(L::t("lan.noAir"));
+                            }
+                            for command in commands {
                                 if command["do"]=="experiment-transfer"{
                                     access.experiment(&d,&s.wifi,command,!tr.finished()).map_err(|_|L::t("mcp.invalid"))?;
                                     continue

@@ -14,6 +14,7 @@ pub mod identity;
 pub mod looking;
 pub mod mdns;
 pub mod netif;
+mod proof;
 pub mod receiver;
 pub mod sender;
 pub mod zip;

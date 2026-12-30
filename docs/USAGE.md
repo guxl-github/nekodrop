@@ -123,7 +123,7 @@ Configure an Apple ID identity under **Settings → Accounts** to enable **Conta
 - **Apple ID Plus (`v3.3.5+`, optional):** For Apple ID accounts protected by hardware security keys (FIDO). Enable the built-in plugin under **Settings → Plugins → Accounts**, then turn on Apple ID Plus in Apple ID settings (see the [Apple ID Plus guide](APPLE-ID-PLUS.en.md)).
 - **Import from a Mac:** Export `certificate.pem`, `key.pem` (encrypted PEM keys are supported with a passphrase prompt), and `validation_record.cms` on a Mac signed in to your Apple ID using [airdrop-keychain-extractor](https://github.com/seemoo-lab/airdrop-keychain-extractor), then select the folder in the import dialog (optionally with a `.vcf` contacts export).
 
-Receiver-side Contacts Only filtering checks the sender's record against your contact hashes without verifying Apple's certificate chain signature; it is a convenience filter rather than cryptographic identity proof.
+Receiver-side Contacts Only filtering checks the sender's record against your contact hashes without verifying Apple's signature; it is a convenience filter that decides who can see this PC. Accepting without a prompt (**Always accept**, or automatic acceptance for contacts) is stricter: the sender must prove its Apple ID with a certificate and record signed by Apple.
 
 ### Multi-Ecosystem Sharing & Relay
 
