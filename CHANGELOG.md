@@ -6,6 +6,90 @@
 
 ---
 
+## v3.8.8 (Preview / 预览版)
+
+### 中文
+
+#### 网卡与无线
+
+- **Qualcomm WCN7850（`17AA:E0E6`，ThinkPad T14s Gen 6 / NCM825）**：新增已实测 OEM 板型自动接管与精确 BDF 匹配；`qcaradio` 默认启用 `AlignAuto` 内存对齐策略（大于 512 KiB 的首轮 WLFW 段按 2 的幂对齐，`<= 512 KiB` 分片保持 64 KiB），修复高内存连续主机上首轮 `QMI RESPOND_MEM` 触发固件 `SYSERR` 的问题（#891，感谢 @Sailiono）。
+- **Intel Wireless-AC 8265（`8086:24FD`）**：在 `iwmradio` 中新增 8000 系列 / API 36 实验性按需 AirDrop 后端支持（#887，感谢 @yadaklinus）。
+- **Intel AX211（Panther Lake GF，`8086:E440` / `SUBSYS_00948086`）**：屏蔽该板型的高吞吐（HE80）选项与 `--he80` 启动参数，避免开启后单播接收为 0 导致无法发现设备，不影响其他 AX211 型号（#831）。
+- **AWDL 自动选频与被动信道恢复**：仅在当前自动信道出现 AWDL 单播或对端通告后才写入信道缓存；当 Wi-Fi 在线且当前 5 GHz 信道持续被动无收发时自动回退至可用信道，并隔离睡眠唤醒与建连重试统计（#872，感谢 @KagurazakaHanabi）。
+- **MSI AXE5400 GUAXE54（`0DB0:991D`）**：新增可选的 149 信道单次试探脚本及文档，失败后自动回退至 6 信道（#882，感谢 @Alecmin038）。
+
+#### 互传、界面与工具
+
+- **AirDrop `/Upload` 拒收恢复**：修复对端接受 `/Ask` 后拒收 `/Upload` 时界面持续忙碌的问题，区分明确拒收与回执未确认状态，避免模糊 HTTP 回复误伤路由速率评分，并新增 TLS 回环回归测试（#886，感谢 @KagurazakaHanabi）。
+- **华为分享文件夹接收（实验性）**：当文件夹请求的主文件数（字段 3）为 0 且总字节数非零时，仅在字段 6 与字段 7 分类求和一致且合法时采用交叉核对后的文件数；证据不足时仍安全拒收并补充脱敏数值诊断（#828、#894）。
+- **深色模式确认框**：修复深色模式下「自动接收」确认弹窗出现白底白字的问题（#892，感谢 @charleszhang309）。
+- **Windows 11 register-proxy 离线验证脚本**：完善写入被中断时的临时目录清理并改用校验后的输出路径（#884，感谢 @monnyschouten94-arch）。
+
+### English
+
+#### Adapters & Radio
+
+- **Qualcomm WCN7850 (`17AA:E0E6`, ThinkPad T14s Gen 6 / NCM825)**: Add verified OEM board takeover with exact BDF matching and switch `qcaradio` to `AlignAuto` by default (power-of-2 alignment for `> 512 KiB` Round-1 WLFW segments, 64 KiB for `<= 512 KiB` chunks), resolving Round-1 `QMI RESPOND_MEM` firmware `SYSERR` on unfragmented high-RAM hosts (#891, thanks @Sailiono).
+- **Intel Wireless-AC 8265 (`8086:24FD`)**: Add experimental On-Demand AirDrop support in `iwmradio` for the 8000-family / API 36 firmware and legacy RX path (#887, thanks @yadaklinus).
+- **Intel AX211 (Panther Lake GF, `8086:E440` / `SUBSYS_00948086`)**: Disable the High-Throughput (HE80) option and `--he80` launch flag on this specific board so enabling it no longer causes zero unicast RX data and broken discovery, while keeping other AX211 models unchanged (#831).
+- **AWDL channel validation & passive recovery**: Persist auto-selected AWDL channels only after observing AWDL unicast or peer activity on that channel, recover automatically from passive no-traffic 5 GHz channels, and isolate sleep/wake and connection-retry stats (#872, thanks @KagurazakaHanabi).
+- **MSI AXE5400 GUAXE54 (`0DB0:991D`)**: Add an opt-in channel 149 trial script and guide with one fallback to channel 6 (#882, thanks @Alecmin038).
+
+#### Transfers, UI & Tooling
+
+- **AirDrop `/Upload` refusal handling**: Release pending sends and clear peer busy state when a receiver accepts `/Ask` and then refuses `/Upload`, distinguish definite rejections from unconfirmed final HTTP replies without degrading route scoring, and add a TLS loopback test (#886, thanks @KagurazakaHanabi).
+- **Huawei Share folder offers (experimental)**: Cross-check field 6 against the sum of extension counts in field 7 when a folder offer reports zero in field 3 with non-zero total bytes; continue rejecting uncorroborated offers with redacted count diagnostics (#828, #894).
+- **Dark-mode auto-accept dialog**: Fix white-on-white text in the auto-accept confirmation dialog under dark mode (#892, thanks @charleszhang309).
+- **Windows 11 register-proxy offline check**: Clean up interrupted INF writes and write directly to the validated output path (#884, thanks @monnyschouten94-arch).
+
+---
+
+## v3.8.7 (Preview / 预览版)
+
+### 中文
+
+#### 安全修复
+
+- 加固 SYSTEM 服务的外部无线电插件加载链路：服务不再采纳 `%ProgramData%\nekodrop\service.json` 中的 `allowUnsignedLocalRadioPlugins` 开关，始终强制校验 ECDSA P-256 签名与 `exeSha256`；加载前拒绝重解析点并校验目录与文件归属为 `LocalSystem` 或 `Administrators`；安装程序在错误保护内自动隔离非管理员预置的 `radios` 与 `service.json`（#833、#878）。
+
+#### 网卡与无线
+
+- **UGREEN AIC8800DC（USB `A69C:88DE`）**：新增独立纯用户态 WinUSB 2.4 GHz 按需 AirDrop 后端 `aicradio`（`nekodrop-radio-aic.exe`），支持按选定 PnP 实例绑定并在多张同类网卡存在歧义时安全拒绝（#856，感谢 @Futaoj）。
+- **MSI AXE5400 GUAXE54（USB `0DB0:991D`）**：新增实验性按需 AirDrop 支持，自动选频规避不可发现的 149 信道且避免重复重启，保留手动固定信道与其他网卡行为（#863，感谢 @Alecmin038）。
+- **MediaTek MT7921（`SUBSYS_46801A3B REV_00`）**：为该已实测板型开启实验性 5 GHz「上网和 AirDrop 同时用」模式，并完善休眠清理锁竞争与恢复流程（#855，感谢 @YoungSx）。
+- **MediaTek AWDL 兼容性**：按每个对端实际宣告的 HT/VHT/HE 接收能力动态配置 STA_REC/WTBL 速率与带宽，修复 iPhone 5s 等老款 iPhone 无法兼容的问题，同时保持对端主信道上下文与在线 PHY 更新不中断 BA 会话（#881，感谢 @YoungSx）。
+- **Intel AX211（Ma/GF）**：并发接收 AirDrop 时，等待站点普通与聚合发送队列排空后再发最终 `PM=1` 休眠通知并切入固件省电，正确处理入队被拒与边界回退，避免并发发送卡死（#812，感谢 @gavinzhangth）。
+
+#### 文件、互传与文档
+
+- 修复网址快捷方式路径含反斜杠导致丢失域名、以及在 UTF-16 边界截断组合 Emoji 的问题（#876，感谢 @charleszhang309）。
+- 修复 Windows 接收同名长文件追加编号后缀（`-1` 等）超过 255 UTF-16 单元导致保存失败的问题（#877，感谢 @charleszhang309）。
+- 华为分享拒绝 offer 时的 `unsupported number of files` 日志补充输出 `count`、`total` 与脱敏 TLV tag 列表，便于定位文件夹发送协议（#828、#878）。
+- 补充干净 Windows VM 中验证 `WinAwdlRadio` 驱动暂存与移除的测试文档，并新增 Windows 11 x64 register-proxy INF 离线验证脚本与说明（#875、#879，感谢 @monnyschouten94-arch）。
+
+### English
+
+#### Security
+
+- Harden SYSTEM-service external radio plugin loading: both Rust and C# services now ignore `allowUnsignedLocalRadioPlugins` in `%ProgramData%\nekodrop\service.json` and always enforce ECDSA P-256 signature and `exeSha256` verification, reject reparse points, and verify `LocalSystem` or `Administrators` ownership on the plugin root, parent directory, and plugin files; `install.ps1` quarantines pre-existing untrusted `radios` and `service.json` entries inside the installer trap (#833, #878).
+
+#### Adapters & Radio
+
+- **UGREEN AIC8800DC (USB `A69C:88DE`)**: Add experimental On-Demand 2.4 GHz WinUSB radio backend `aicradio` (`nekodrop-radio-aic.exe`) with strict PnP instance binding and fail-closed handling when multiple matching adapters are present (#856, thanks @Futaoj).
+- **MSI AXE5400 GUAXE54 (USB `0DB0:991D`)**: Add experimental On-Demand AirDrop support, remapping automatic channel 149 to 6 without restart loops while preserving manual pins and other boards (#863, thanks @Alecmin038).
+- **MediaTek MT7921 (`SUBSYS_46801A3B REV_00`)**: Enable experimental 5 GHz Concurrent mode for this verified board and tighten suspend cleanup contention handling (#855, thanks @YoungSx).
+- **MediaTek AWDL peer capabilities**: Parse each peer's advertised HT/VHT/HE receive capabilities instead of hardcoding VHT80/HE 2SS, improving compatibility with legacy iPhones (such as iPhone 5s) while preserving AWDL home context and refreshing late PHY updates without tearing down active BA sessions (#881, thanks @YoungSx).
+- **Intel AX211 (Ma/GF)**: Defer the final `PM=1` null frame and firmware power save until both normal and aggregate station TX rings drain, and handle rejected `PM=1` enqueues cleanly without stalling concurrent transfers (#812, thanks @gavinzhangth).
+
+#### Transfers, Files & Documentation
+
+- Keep hostnames in `.url` shortcut names when URLs contain backslashes and truncate on extended grapheme cluster boundaries so compound emojis stay intact (#876, thanks @charleszhang309).
+- Truncate long filenames on grapheme boundaries before appending collision suffixes (`-1`, etc.) so Windows 255 UTF-16 unit limits no longer break saving duplicate long files (#877, thanks @charleszhang309).
+- Include `count`, `total`, and redacted offer TLV tags in Huawei Share's `unsupported number of files` error log to aid folder-transfer debugging (#828, #878).
+- Document how to test `WinAwdlRadio` staging and removal in a clean Windows VM and add an offline Windows 11 x64 register-proxy INF verification script and tests (#875, #879, thanks @monnyschouten94-arch).
+
+---
+
 ## v3.8.6 (Stable / 稳定版)
 
 ### 中文

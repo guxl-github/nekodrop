@@ -11,7 +11,7 @@ public sealed partial class Supervisor
     void Say(string line)
     {
         Log?.Invoke(line);
-        ServiceLogger.Enqueue(line);
+        _logSink(line);
     }
 
     static void FlushLogs() => ServiceLogger.Flush();
@@ -39,7 +39,9 @@ public sealed partial class Supervisor
         }
         catch (Exception) { }
         Say($"===== nekodrop service {version}; {windows}; mode {_cfg.Mode}, country \"{_cfg.Country}\" =====");
-        RadioPluginHost.Reload(_root, _cfg.AllowUnsignedLocalRadioPlugins, Say);
+        if (_cfg.AllowUnsignedLocalRadioPlugins)
+            Say("radio-plugin: ignoring AllowUnsignedLocalRadioPlugins in service.json; the SYSTEM service requires signed radio plugins");
+        RadioPluginHost.Reload(_root, allowUnsignedLocal: false, Say);
         try
         {
             Card.Manual = (_cfg.ManualCard, _cfg.ManualModel);
@@ -49,9 +51,7 @@ public sealed partial class Supervisor
             else
             {
                 var p = card.Profile;
-                _profile = p;
-                _caps = p.Capabilities;
-                _cardLabel = $"{p.VendorName} {p.FamilyName}";
+                SetCard(card);
                 // Same line as before the catalog for Intel cards ("Intel INF on record").
                 Say($"card: {card.InstanceId}; driver service {card.Service}, INF {Path.GetFileName(card.InfPath)} ({card.Provider}), problem {card.Problem}" +
                     $"; {p.VendorName} INF on record {Path.GetFileName(_cfg.VendorInf)}");

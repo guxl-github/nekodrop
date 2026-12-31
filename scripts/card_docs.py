@@ -41,24 +41,27 @@ def matrix(lang, wiki=False):
         label={"progress":progress,"none":no}.get(tier,tier.title())
         if not wiki and tier not in ("progress","none"):
             label=f'<img src="{prefix}badges/tier-{tier}.png" alt="{label}" height="24">'
+        mode=modes[c["mode"]]
+        if c.get("experimental"):
+            mode+=" 🧪"
         name=c["name"]
         ids=" ".join(c["ids"])
         if c.get("board"):
             ids+=" · "+c["board"]
         refs=" ".join(f"[#{n}]({GIT}/issues/{n})" for n in c["refs"])
         if wiki:
-            note=c["zh" if lang=="zh-CN" else "en"]
+            note=c.get("localized",{}).get(lang,c["zh" if lang=="zh-CN" else "en"])
             if "speed" in c:
                 note+=" TX / RX: "+" / ".join(str(x or "—") for x in c["speed"])+" MB/s."
-            out.append(f'| {c["vendor"]} {name} | {ids} | {modes[c["mode"]]} | {label} | {note} {refs} |')
+            out.append(f'| {c["vendor"]} {name} | {ids} | {mode} | {label} | {note} {refs} |')
         elif tier not in ("progress","none"):
-            extra = c["zh"] if lang=="zh-CN" else c["en"] if lang=="en" else ""
+            extra = c.get("localized",{}).get(lang,c["zh"] if lang=="zh-CN" else c["en"] if lang=="en" else "")
             if "speed" in c:
                 extra+=" TX / RX: "+" / ".join(str(x or "—") for x in c["speed"])+" MB/s"
             notes = " ".join((extra,refs)).strip()
             if notes:
                 label+="<br><sub>"+notes+"</sub>"
-            out.append(f'| **{c["vendor"]}** | '+chr(96)+backend(c)+chr(96)+f' | {name}<br><sub>{ids}</sub> | {modes[c["mode"]]} | {label} |')
+            out.append(f'| **{c["vendor"]}** | '+chr(96)+backend(c)+chr(96)+f' | {name}<br><sub>{ids}</sub> | {mode} | {label} |')
     if not wiki:
         out.extend(["",f"**[{title} ↗]({URL}?lang={lang})** · {yes} / {progress} / {no} · {DATA['asOf']}"])
         if lang in ("en","zh-CN"):

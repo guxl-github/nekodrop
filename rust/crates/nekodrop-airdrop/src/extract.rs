@@ -286,6 +286,36 @@ impl Drop for Extractor {
     }
 }
 
+// A movie can arrive before the still. Reserve room for either .MOV or
+// .HEIC when checking availability and when writing each member.
+const LIVE_STEM_UNITS: usize = names::MAX_NAME_UNITS - ".HEIC".len();
+
+fn live_prefix(stem: &str, suffix_len: usize) -> &str {
+    let budget = LIVE_STEM_UNITS - suffix_len;
+    let prefix = names::fit_stem(stem, budget);
+    if prefix.is_empty() { "file" } else { prefix }
+}
+
+fn free_live_number(taken: &std::collections::HashSet<String>, stem: &str) -> std::io::Result<u32> {
+    let mut key = names::casefold(live_prefix(stem, 0));
+    if !taken.contains(&key) {
+        return Ok(0);
+    }
+    let mut width = 0;
+    for n in 1..names::MAX_NAME_ATTEMPTS {
+        let suffix = format!("-{n}");
+        // Only a change in digit count can shorten the shared prefix.
+        if width != suffix.len() {
+            width = suffix.len();
+            key = names::casefold(live_prefix(stem, width));
+        }
+        if !taken.contains(&format!("{key}{suffix}")) {
+            return Ok(n);
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, stem.to_owned()))
+}
+
 impl cpio::Sink for State {
     type Error = StoreError;
 
@@ -321,19 +351,30 @@ impl cpio::Sink for State {
         }
         let mut wanted = names::safe_name(&h.pathname, "file");
         if let Some(folder) = &live {
-            // The still and the video share a stem, and keep sharing it.
+            let (stem, ext) = names::split_ext(&wanted);
+            let fits_pair = ext.encode_utf16().count() <= ".HEIC".len();
             let n = match self.live_numbers.get(folder) {
                 Some(n) => *n,
                 None => {
                     if self.occupied.is_none() {
                         self.occupied = Some(store::occupied_stems(&self.dest)?);
                     }
-                    let n = store::first_free(self.occupied.as_ref().unwrap(), names::split_ext(&wanted).0)?;
+                    let taken = self.occupied.as_ref().unwrap();
+                    let n = if fits_pair {
+                        free_live_number(taken, stem)?
+                    } else {
+                        store::first_free(taken, stem)?
+                    };
                     self.live_numbers.insert(folder.clone(), n);
                     n
                 }
             };
-            wanted = names::numbered(&wanted, n);
+            wanted = if fits_pair {
+                let suffix = if n == 0 { String::new() } else { format!("-{n}") };
+                format!("{}{suffix}{ext}", live_prefix(stem, suffix.len()))
+            } else {
+                names::numbered(&wanted, n)
+            };
         }
         let next = self.suffix.entry(names::casefold(&wanted)).or_default();
         let (name, file, cursor) = store::open_new_from(&self.dest, &wanted, *next)?;
@@ -471,6 +512,57 @@ mod tests {
         assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn long_live_photo_rechecks_the_prefix_at_ten() {
+        let stem = "a".repeat(LIVE_STEM_UNITS);
+        let mut taken = std::collections::HashSet::from([stem.clone()]);
+        for n in 1..=9 {
+            taken.insert(format!("{}-{n}", &stem[..LIVE_STEM_UNITS - 2]));
+        }
+        taken.insert(format!("{}-10", &stem[..LIVE_STEM_UNITS - 3]));
+        assert_eq!(free_live_number(&taken, &stem).unwrap(), 11);
+    }
+
+    #[test]
+    fn long_live_photo_checks_the_final_stem_in_both_orders() {
+        let stem = "a".repeat(names::MAX_NAME_UNITS - ".HEIC".len());
+        let prefix = &stem[..stem.len() - "-1".len()];
+        for movie_first in [false, true] {
+            let dir = scratch("long-live");
+            let original = dir.join(format!("{stem}.MOV"));
+            let occupied = dir.join(format!("{prefix}-1.HEIC"));
+            std::fs::write(&original, b"old video").unwrap();
+            std::fs::write(&occupied, b"old photo").unwrap();
+            let mut w = Writer::new();
+            let mut archive = Vec::new();
+            let mut pair = [("HEIC", b'p'), ("MOV", b'v')];
+            if movie_first {
+                pair.reverse();
+            }
+            for (ext, byte) in pair {
+                let path = format!("./album.pvt/{stem}.{ext}");
+                w.member(&mut archive, &path, cpio::FILE_MODE, 1, 0).unwrap();
+                archive.push(byte);
+            }
+            w.finish(&mut archive).unwrap();
+            let mut body = Vec::new();
+            let mut encoder = Encoder::new();
+            encoder.push(&archive, &mut body);
+            encoder.finish(&mut body);
+            let mut x = Extractor::new(&dir, 1 << 30, true);
+            x.feed(&body).unwrap();
+            let stored = x.finish().unwrap();
+            let photo = format!("{prefix}-2.HEIC");
+            let movie = format!("{prefix}-2.MOV");
+            assert_eq!(live_photos(&stored), [[photo.clone(), movie.clone()]]);
+            assert_eq!(std::fs::read(dir.join(photo)).unwrap(), b"p");
+            assert_eq!(std::fs::read(dir.join(movie)).unwrap(), b"v");
+            assert_eq!(std::fs::read(original).unwrap(), b"old video");
+            assert_eq!(std::fs::read(occupied).unwrap(), b"old photo");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

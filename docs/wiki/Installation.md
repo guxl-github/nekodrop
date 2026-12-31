@@ -39,7 +39,7 @@
 - 之后 **Windows 任务栏的 Wi-Fi 图标会消失**，这是正常的。以后换 Wi-Fi，请点 nekodrop 左侧栏底部或托盘菜单里的 **Wi-Fi** 面板。
 - 切换过程会断网几秒钟。
 
-如果你的网卡 [只支持按需](Supported-Cards)（BE200、MT7921、MT7927 和所有 Realtek PCIe / USB 网卡），或者当前 [Wi-Fi 配置](Modes-Concurrent-vs-On-Demand) 需要交互式 802.1X 登录，nekodrop 会自动改用 **传文件时才开 AirDrop**，Windows 自带 Wi-Fi 照常工作。
+如果你的网卡 [只支持按需](Supported-Cards)（BE200、大多数 MT7921 板型、MT7927 和所有 Realtek PCIe / USB 网卡），或者当前 [Wi-Fi 配置](Modes-Concurrent-vs-On-Demand) 需要交互式 802.1X 登录，nekodrop 会自动改用 **传文件时才开 AirDrop**，Windows 自带 Wi-Fi 照常工作。
 
 不确定选哪个模式？看 [两种模式](Modes-Concurrent-vs-On-Demand)。
 

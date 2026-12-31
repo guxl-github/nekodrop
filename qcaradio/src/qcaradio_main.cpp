@@ -291,10 +291,11 @@ int run_probe_dma() {
 }
 
 int run_hw_probe(bool full_bringup, const std::string &fw_dir, const std::string &instance_id,
-                 bool stop_after_fw_ready, qca::AlignPolicy mem_align, bool skip_caldb,
-                 bool keep_bhie, bool skip_regdb, bool send_phy_cap, uint32_t bdf_chunk,
-                 bool run_wmi_init, bool run_rx_probe_flag, const qca::RxProbeConfig &rx_cfg,
-                 bool run_serve_flag, const qca::PipeDaemonConfig &serve_cfg) {
+                 bool stop_after_fw_ready, qca::AlignPolicy mem_align, bool mem_align_explicit,
+                 bool skip_caldb, bool keep_bhie, bool skip_regdb, bool send_phy_cap,
+                 uint32_t bdf_chunk, bool run_wmi_init, bool run_rx_probe_flag,
+                 const qca::RxProbeConfig &rx_cfg, bool run_serve_flag,
+                 const qca::PipeDaemonConfig &serve_cfg) {
   RegProxy proxy;
   std::string err;
   if (!proxy.open(err, qca::kVendorQualcomm, qca::kDeviceWcn7850, instance_id)) {
@@ -358,6 +359,7 @@ int run_hw_probe(bool full_bringup, const std::string &fw_dir, const std::string
   cfg.subven = proxy.subsystem_vendor();
   cfg.subdev = proxy.subsystem();
   cfg.mem_align = mem_align;
+  cfg.mem_align_explicit = mem_align_explicit;
   cfg.skip_caldb = skip_caldb;
   cfg.keep_bhie = keep_bhie;
   cfg.skip_regdb = skip_regdb;
@@ -430,6 +432,7 @@ int main(int argc, char **argv) {
   qca::PipeDaemonConfig serve_cfg;
   uint32_t bdf_chunk = 0;
   qca::AlignPolicy mem_align = qca::AlignPolicy::Align64K;
+  bool mem_align_explicit = false;
   std::string fw_dir;
   std::string instance_id;
   int start_idx = 1;
@@ -451,7 +454,6 @@ int main(int argc, char **argv) {
     keep_bhie = true;
     run_serve_flag = true;
     run_wmi_init = true;
-    mem_align = qca::AlignPolicy::Align64K;
     serve_cfg.channel = static_cast<uint16_t>(ch);
     serve_cfg.vdev_sta_tdls = true;
     serve_cfg.dp_tx = true;
@@ -584,10 +586,12 @@ int main(int argc, char **argv) {
       bdf_chunk = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     } else if (std::strcmp(argv[i], "--mem-align") == 0 && i + 1 < argc) {
       const char *m = argv[++i];
-      if (std::strcmp(m, "4k") == 0) mem_align = qca::AlignPolicy::Align4K;
+      if (std::strcmp(m, "auto") == 0) mem_align = qca::AlignPolicy::AlignAuto;
+      else if (std::strcmp(m, "4k") == 0) mem_align = qca::AlignPolicy::Align4K;
       else if (std::strcmp(m, "64k") == 0) mem_align = qca::AlignPolicy::Align64K;
       else if (std::strcmp(m, "pow2") == 0) mem_align = qca::AlignPolicy::AlignPow2;
       else { std::fprintf(stderr, "invalid --mem-align: %s\n", m); return 2; }
+      mem_align_explicit = true;
     } else if (std::strcmp(argv[i], "--instance") == 0 && i + 1 < argc) {
       instance_id = argv[++i];
       if (instance_id.empty()) {
@@ -601,7 +605,7 @@ int main(int argc, char **argv) {
                   "[--instance <pnp_instance_id>] [--fw-dir <dir>]\n"
                   "       nekodrop-radio-qca [--status] [--probe-dma] [--probe-hw|--bringup "
                   "--allow-hw-probe [--instance <pnp_instance_id>] [--fw-dir <dir>] "
-                  "[--stop-after-fw-ready] [--mem-align 4k|64k|pow2] [--skip-caldb]]\n");
+                  "[--stop-after-fw-ready] [--mem-align auto|4k|64k|pow2] [--skip-caldb]]\n");
       return 0;
     } else {
       std::fprintf(stderr, "unknown option: %s\n", argv[i]);
@@ -625,8 +629,9 @@ int main(int argc, char **argv) {
       return 2;
     }
     return run_hw_probe(want_bringup, resolved_fw_dir, instance_id, stop_fw_ready, mem_align,
-                        skip_caldb, keep_bhie, skip_regdb, send_phy_cap, bdf_chunk, run_wmi_init,
-                        run_rx_probe_flag, rx_cfg, run_serve_flag, serve_cfg);
+                        mem_align_explicit, skip_caldb, keep_bhie, skip_regdb, send_phy_cap,
+                        bdf_chunk, run_wmi_init, run_rx_probe_flag, rx_cfg, run_serve_flag,
+                        serve_cfg);
   }
 
   if (want_status || argc == 1) {

@@ -18,6 +18,7 @@ namespace {
 constexpr uint16_t kIntelVendor = 0x8086;
 constexpr uint16_t kDev9560 = 0xA370;
 constexpr uint16_t kDev9260 = 0x2526;
+constexpr uint16_t kDev8265 = 0x24FD;
 constexpr uint64_t kDmaCeiling32Bit = 1ULL << 32;
 constexpr uint64_t kDmaCeiling36Bit = 1ULL << 36;
 constexpr uint32_t kFwChunkMax = 32768; /* 8 contiguous pages (<= 128 KiB FH max) */
@@ -325,7 +326,7 @@ bool IwmDevice::start_hw(std::string &error) {
     error = "prepare_card_hw failed";
     return false;
   }
-  if (!clear_persistence_bit()) {
+  if (!iwm_is_8265(_proxy.device()) && !clear_persistence_bit()) {
     error = "clear_persistence_bit failed";
     return false;
   }
@@ -335,7 +336,7 @@ bool IwmDevice::start_hw(std::string &error) {
     return false;
   }
   /* 9000-series defaults to MSI-X; force legacy MSI/CSR_INT mode for clean MMIO polling. */
-  if (nic_lock()) {
+  if (!iwm_is_8265(_proxy.device()) && nic_lock()) {
     write_prph(IWM_UREG_CHICK, IWM_UREG_CHICK_MSI_ENABLE);
     nic_unlock();
   }
@@ -358,11 +359,25 @@ void IwmDevice::stop_device() {
         delay_us(20);
       }
     }
-    /* Disable MQ-RX RFH DMA */
-    write_prph(IWM_RFH_RXF_DMA_CFG, 0);
-    for (int i = 0; i < 1000; i++) {
-      if (read_prph(IWM_RFH_GEN_STATUS) & IWM_RXF_DMA_IDLE) break;
-      delay_us(10);
+    if (iwm_uses_legacy_rx(_proxy.device())) {
+      wr(IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG, 0);
+      bool rx_idle = false;
+      for (int i = 0; i < 1000; i++) {
+        if (rd(IWM_FH_MEM_RSSR_RX_STATUS_REG) &
+            IWM_FH_RSSR_CHNL0_RX_STATUS_CHNL_IDLE) {
+          rx_idle = true;
+          break;
+        }
+        delay_us(10);
+      }
+      if (!rx_idle) _log("WARN: legacy RX DMA did not become idle before reset");
+    } else {
+      /* Disable MQ-RX RFH DMA */
+      write_prph(IWM_RFH_RXF_DMA_CFG, 0);
+      for (int i = 0; i < 1000; i++) {
+        if (read_prph(IWM_RFH_GEN_STATUS) & IWM_RXF_DMA_IDLE) break;
+        delay_us(10);
+      }
     }
     nic_unlock();
   }
@@ -457,6 +472,40 @@ bool IwmDevice::nic_rx_mq_init() {
   return true;
 }
 
+bool IwmDevice::nic_rx_legacy_init() {
+  reset_rx_ring();
+
+  auto *free_descs = reinterpret_cast<uint32_t *>(_rx_free.va);
+  for (unsigned i = 0; i < IWM_RX_LEGACY_RING_COUNT; i++) {
+    free_descs[i] = htole32(static_cast<uint32_t>(_rx_bufs[i].pa >> 8));
+  }
+  MemoryBarrier();
+
+  if (!nic_lock()) return false;
+
+  wr(IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG, 0);
+  wr(IWM_FH_MEM_RCSR_CHNL0_RBDCB_WPTR, 0);
+  wr(IWM_FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ, 0);
+  wr(IWM_FH_RSCSR_CHNL0_RDPTR, 0);
+  wr(IWM_FH_RSCSR_CHNL0_RBDCB_WPTR_REG, 0);
+  wr(IWM_FH_RSCSR_CHNL0_RBDCB_BASE_REG, static_cast<uint32_t>(_rx_free.pa >> 8));
+  wr(IWM_FH_RSCSR_CHNL0_STTS_WPTR_REG, static_cast<uint32_t>(_rx_stat.pa >> 4));
+  wr(IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG,
+     IWM_FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL |
+         IWM_FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY |
+         IWM_FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL |
+         (IWM_RX_RB_TIMEOUT << IWM_FH_RCSR_RX_CONFIG_REG_IRQ_RBTH_POS) |
+         IWM_FH_RCSR_RX_CONFIG_REG_VAL_RB_SIZE_4K |
+         (8u << IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS));
+  wr8(IWM_CSR_INT_COALESCING, IWM_HOST_INT_TIMEOUT_DEF);
+
+  nic_unlock();
+
+  _last_rx_doorbell = 8;
+  wr(IWM_FH_RSCSR_CHNL0_WPTR, _last_rx_doorbell);
+  return true;
+}
+
 bool IwmDevice::nic_tx_init() {
   if (!nic_lock()) return false;
 
@@ -488,7 +537,11 @@ bool IwmDevice::nic_tx_init() {
 bool IwmDevice::nic_init() {
   if (!apm_init()) return false;
   nic_config();
-  if (!nic_rx_mq_init()) return false;
+  if (iwm_uses_legacy_rx(_proxy.device())) {
+    if (!nic_rx_legacy_init()) return false;
+  } else if (!nic_rx_mq_init()) {
+    return false;
+  }
   if (!nic_tx_init()) return false;
   setb(IWM_CSR_MAC_SHADOW_REG_CTRL, 0x800FFFFFu);
   return true;
@@ -524,9 +577,14 @@ void IwmDevice::reset_tx_ring(TxRing &ring) {
 void IwmDevice::reset_rx_ring() {
   _rx_cur = 0;
   _last_rx_doorbell = 0;
+  _last_rx_phy_info = {};
+  _last_rx_phy_valid = false;
   if (_rx_stat) std::memset(_rx_stat.va, 0, sizeof(iwm_rb_status));
   if (_rx_used) std::memset(_rx_used.va, 0, _rx_used.size);
-  for (unsigned i = 0; i < IWM_RX_MQ_RING_COUNT; i++) {
+  const unsigned ring_count = iwm_uses_legacy_rx(_proxy.device())
+                                  ? IWM_RX_LEGACY_RING_COUNT
+                                  : IWM_RX_MQ_RING_COUNT;
+  for (unsigned i = 0; i < ring_count; i++) {
     if (_rx_bufs[i]) std::memset(_rx_bufs[i].va, 0, 16);
   }
 }
@@ -1112,24 +1170,26 @@ int IwmDevice::poll_once(const RxFn *on_rx) {
    * health check (poll_intr_now). */
   if (_intr_poll && poll_intr_now() < 0) return -1;
 
-  /* Drain MQ-RX ring directly from hardware-updated closed_rb_num */
+  /* Both RX engines report the next closed buffer in the shared status block. */
   const auto *stat = reinterpret_cast<volatile iwm_rb_status *>(_rx_stat.va);
   if (!stat) return 0;
 
+  const bool legacy_rx = iwm_uses_legacy_rx(_proxy.device());
+  const unsigned ring_count = legacy_rx ? IWM_RX_LEGACY_RING_COUNT : IWM_RX_MQ_RING_COUNT;
   MemoryBarrier();
-  const unsigned hw = static_cast<unsigned>(le16toh(stat->closed_rb_num) & 0x0FFFu) & (IWM_RX_MQ_RING_COUNT - 1);
+  const unsigned hw = static_cast<unsigned>(le16toh(stat->closed_rb_num) & 0x0FFFu) & (ring_count - 1);
   int processed = 0;
   while (_rx_cur != hw) {
     handle_rx_slot(_rx_cur, on_rx);
-    _rx_cur = (_rx_cur + 1) & (IWM_RX_MQ_RING_COUNT - 1);
+    _rx_cur = (_rx_cur + 1) & (ring_count - 1);
     processed++;
     _rb_n++;
   }
   if (processed > 0) {
-    const unsigned w = ((_rx_cur == 0) ? (IWM_RX_MQ_RING_COUNT - 1) : (_rx_cur - 1)) & ~7u;
+    const unsigned w = ((_rx_cur == 0) ? (ring_count - 1) : (_rx_cur - 1)) & ~7u;
     if (w != _last_rx_doorbell) {
       _last_rx_doorbell = w;
-      wr(IWM_RFH_Q0_FRBDCB_WIDX_TRG, w);
+      wr(legacy_rx ? IWM_FH_RSCSR_CHNL0_WPTR : IWM_RFH_Q0_FRBDCB_WIDX_TRG, w);
     }
   }
   return processed;
@@ -1202,8 +1262,14 @@ void IwmDevice::handle_rx_slot(unsigned slot, const RxFn *on_rx) {
       }
     } else if (code == IWM_INIT_COMPLETE_NOTIF) {
       _init_complete = true;
+    } else if (code == IWM_REPLY_RX_PHY_CMD && iwm_uses_legacy_rx(_proxy.device())) {
+      if (pay_len >= sizeof(_last_rx_phy_info)) {
+        std::memcpy(&_last_rx_phy_info, pay, sizeof(_last_rx_phy_info));
+        _last_rx_phy_valid = true;
+      }
     } else if (code == IWM_REPLY_RX_MPDU_CMD) {
-      handle_rx_mpdu(pay, pay_len, on_rx);
+      if (iwm_uses_legacy_rx(_proxy.device())) handle_rx_mpdu_legacy(pay, pay_len, on_rx);
+      else handle_rx_mpdu(pay, pay_len, on_rx);
     } else if (code == IWM_FRAME_RELEASE) {
       if (pay_len >= sizeof(iwm_frame_release)) {
         const auto *r = reinterpret_cast<const iwm_frame_release *>(pay);
@@ -1486,6 +1552,61 @@ void IwmDevice::deliver_rx_frame(const RxFrame &rf) {
   f.tsf = 0;
   f.status = rf.status;
   (*_active_rx_cb)(f);
+}
+
+void IwmDevice::handle_rx_mpdu_legacy(const uint8_t *payload, size_t payload_len, const RxFn *on_rx) {
+  iwm_legacy_rx_mpdu_view mpdu{};
+  if (!iwm_parse_legacy_rx_mpdu(payload, payload_len, mpdu)) {
+    _last_rx_phy_valid = false;
+    return;
+  }
+  if ((mpdu.status & (IWM_RX_MPDU_RES_STATUS_CRC_OK | IWM_RX_MPDU_RES_STATUS_OVERRUN_OK)) !=
+      (IWM_RX_MPDU_RES_STATUS_CRC_OK | IWM_RX_MPDU_RES_STATUS_OVERRUN_OK)) {
+    _last_rx_phy_valid = false;
+    return;
+  }
+
+  size_t frame_len = awdl::strip_valid_fcs(mpdu.frame, mpdu.frame_len);
+  if (frame_len < 10) {
+    _last_rx_phy_valid = false;
+    return;
+  }
+
+  int rssi = -100;
+  uint8_t channel = _channel;
+  uint32_t rate_n_flags = 0;
+  if (_last_rx_phy_valid) {
+    const uint32_t energy = le32toh(_last_rx_phy_info.non_cfg_phy[IWM_RX_INFO_ENERGY_ANT_ABC_IDX]);
+    const int energy_a = static_cast<int>(energy & IWM_RX_INFO_ENERGY_ANT_A_MSK);
+    const int energy_b = static_cast<int>((energy & IWM_RX_INFO_ENERGY_ANT_B_MSK) >> 8);
+    const int energy_c = static_cast<int>((energy & IWM_RX_INFO_ENERGY_ANT_C_MSK) >> 16);
+    const int max_energy = (std::max)({energy_a, energy_b, energy_c});
+    if (max_energy != 0) rssi = -max_energy;
+
+    const uint16_t phy_channel = le16toh(_last_rx_phy_info.channel);
+    if (phy_channel > 0 && phy_channel <= 233) channel = static_cast<uint8_t>(phy_channel);
+    rate_n_flags = le32toh(_last_rx_phy_info.rate_n_flags);
+  }
+  _last_rx_phy_valid = false;
+
+  RxFrame rf{};
+  rf.data = mpdu.frame;
+  rf.len = frame_len;
+  rf.dbm = static_cast<int8_t>(std::clamp(rssi, -120, -10));
+  rf.channel = channel;
+  rf.rate_n_flags = rate_n_flags;
+  rf.status = static_cast<uint16_t>(mpdu.status);
+
+  if (!on_rx || !(*on_rx)) {
+    if (_mac_added && _deferred_rx.size() < IWM_RX_LEGACY_RING_COUNT) {
+      DeferredRx d{};
+      d.bytes.assign(mpdu.frame, mpdu.frame + frame_len);
+      d.meta = rf;
+      _deferred_rx.push_back(std::move(d));
+    }
+    return;
+  }
+  deliver_rx_frame(rf);
 }
 
 void IwmDevice::drain_deferred_rx() {
@@ -2098,7 +2219,8 @@ bool IwmDevice::start(std::string &error) {
   for (int attempt = 0; attempt < 8; attempt++) {
     std::string open_err;
     if (_proxy.open(open_err, kIntelVendor, kDev9560) ||
-        _proxy.open(open_err, kIntelVendor, kDev9260)) {
+        _proxy.open(open_err, kIntelVendor, kDev9260) ||
+        _proxy.open(open_err, kIntelVendor, kDev8265)) {
       _hw_rev_raw = rd(IWM_CSR_HW_REV);
       if (_hw_rev_raw != 0xFFFFFFFFu && _hw_rev_raw != 0u) {
         opened = true;
@@ -2113,8 +2235,15 @@ bool IwmDevice::start(std::string &error) {
   if (!opened) return false;
 
   /* Load the card's own firmware before the first register write. */
-  const std::string &fw_path = iwm_is_discrete(_proxy.device()) ? _opt.fw_path_9260 : _opt.fw_path;
+  const bool is_8265 = iwm_is_8265(_proxy.device());
+  const std::string &fw_path = is_8265 ? _opt.fw_path_8265
+                                       : (iwm_is_discrete(_proxy.device()) ? _opt.fw_path_9260 : _opt.fw_path);
   if (!iwm_load_firmware_file(fw_path, _fw, error)) {
+    _proxy.close();
+    return false;
+  }
+  if (is_8265 && _fw.api_ver != 36u) {
+    error = "Intel 8265 requires API 36 firmware; loaded API " + std::to_string(_fw.api_ver);
     _proxy.close();
     return false;
   }
@@ -2138,8 +2267,16 @@ bool IwmDevice::start(std::string &error) {
 
   if (!start_hw(error)) return false;
 
-  /* 9000-series WFPM + C-step check (from hal_iwm ItlIwm/iwm_attach) */
-  if (nic_lock()) {
+  if (is_8265) {
+    if (!nic_lock()) {
+      error = "Stage 1 nic_lock failed";
+      return false;
+    }
+    nic_unlock();
+    _log("STAGE 1 OK: 8000-family CSR/PRPH access verified; legacy RX selected, rfkill=" +
+         std::string(_rfkill ? "ON" : "OFF"));
+  } else if (nic_lock()) {
+    /* 9000-series WFPM + C-step check (from hal_iwm ItlIwm/iwm_attach) */
     write_prph(IWM_WFPM_CTRL_REG, read_prph(IWM_WFPM_CTRL_REG) | IWM_ENABLE_WFPM);
     const uint32_t aux_misc = read_prph(IWM_AUX_MISC_REG);
     const uint32_t hw_step = (aux_misc >> IWM_HW_STEP_LOCATION_BITS) & 0xFu;

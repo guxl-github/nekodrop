@@ -56,6 +56,8 @@ public sealed partial class Supervisor
 
     bool EnsureVendorDriver(bool reconnect = false, bool resetCard = true, int epoch = -1, Task? tapRelease = null)
     {
+        lock (_lock)
+            if (_suspendRadioRetained) return false;
         lock (_lock) _vendorDriverReturned = false;
         if (_takenCard is { } taken && DeferPendingBind(taken, epoch)) return false;
         var card = Card.Find(_takenCard?.InstanceId);
@@ -68,7 +70,7 @@ public sealed partial class Supervisor
         // USB adapters without a custom proxy INF stay on their native driver (e.g. WinUSB).
         if (card.Profile.Bus == CardCatalog.UsbBus && string.IsNullOrEmpty(card.Profile.ProxyInfName))
         {
-            lock (_lock) { _vendorDriverReturned = true; _takenCard = null; }
+            lock (_lock) { _vendorDriverReturned = true; _takenCard = null; _cardTakeAttempted = false; }
             return true;
         }
         // Ours (running or not), or left with no driver by a failed bind: the vendor's driver goes back on.
@@ -196,6 +198,7 @@ public sealed partial class Supervisor
                     if (token.IsCancellationRequested || (epoch >= 0 && epoch != _wifiEpoch)) return false;
                     _vendorDriverReturned = true;
                     _takenCard = null;
+                    _cardTakeAttempted = false;
                     _windowsRadioBeforeTake = null;
                 }
                 if (reconnect)

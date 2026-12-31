@@ -86,6 +86,7 @@ pub enum DeliverError {
     ReceiverChanged,
     Cancelled,
     Unconfirmed(String),
+    UnconfirmedResponse(u16),
     Timeout { was_accepted: bool },
     Retryable { ask_drop: bool, refused: bool, reached: bool, detail: String },
     Failed { reached: bool, detail: String },
@@ -533,6 +534,22 @@ impl SendWatch {
         *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = p;
     }
 
+    // Withdraw a dropped /Ask before the retry delay. The next attempt
+    // starts in this same phase and need not repeat the notification.
+    pub(crate) fn connecting(&self) {
+        self.reached.store(false, Ordering::Release);
+        let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if *phase == Phase::Connect { return; }
+        *phase = Phase::Connect;
+        drop(phase);
+        self.state("asking", None, None, None);
+    }
+
+    fn awaiting_reply(&self) {
+        self.stage(Phase::Ask);
+        self.state("asking", None, None, None);
+    }
+
     fn plan(&self) -> control::Plan {
         let now = Instant::now();
         let pressure = control::pressure();
@@ -555,9 +572,21 @@ impl SendWatch {
     pub fn total(&self) -> u64 { self.total.load(Ordering::Acquire) }
 
     pub fn state(&self, state: &str, done: Option<u64>, reason: Option<&str>, detail: Option<&str>) {
+        let route_failure = matches!(reason, Some("unreachable" | "broken" | "stalled" | "unconfirmed"));
+        self.emit_state(state, done, reason, detail, route_failure);
+    }
+
+    pub(crate) fn unconfirmed_response(&self, status: u16) {
+        // The peer answered over a working connection. We lack a positive
+        // receipt, but have no evidence to penalize the next send's route.
+        let detail = format!("final /Upload HTTP {status}");
+        self.emit_state("failed", Some(self.total()), Some("unconfirmed"), Some(&detail), false);
+    }
+
+    fn emit_state(&self, state: &str, done: Option<u64>, reason: Option<&str>, detail: Option<&str>, route_failure: bool) {
         if matches!(state, "sent" | "failed" | "cancelled" | "declined" | "refused") {
             if self.terminal.swap(true, Ordering::AcqRel) { return; }
-            if matches!(reason, Some("unreachable" | "broken" | "stalled" | "unconfirmed")) {
+            if route_failure {
                 if let Some(r) = self.route.get() {
                     r.history.lock().unwrap_or_else(|e| e.into_inner()).failed();
                 }
@@ -737,7 +766,7 @@ async fn offer(
     watch: &SendWatch, body: &plist::Dictionary, ask_timeout: Duration,
 ) -> Result<(Conn<TlsStream<TcpStream>>, u16, Vec<u8>, bool), DeliverError> {
     if watch.cancelled.load(Ordering::Acquire) { return Err(DeliverError::Cancelled); }
-    watch.stage(Phase::Connect);
+    watch.connecting();
     let started = Instant::now();
     let budget = watch.connect_budget();
     let stream = tokio::select! {
@@ -762,7 +791,7 @@ async fn offer(
     if let Some(r) = watch.route.get() {
         r.history.lock().unwrap_or_else(|e| e.into_inner()).sample_latency(started.elapsed(), Instant::now());
     }
-    watch.stage(Phase::Ask);
+    watch.awaiting_reply();
     let mut conn = Conn::new(stream);
     let host = format_host(address, scope);
     tokio::select! {
@@ -782,6 +811,20 @@ fn ask_result(status: u16) -> Result<Outcome, DeliverError> {
         401 | 403 => Ok(Outcome::Declined),
         408 | 504 => Err(DeliverError::Timeout { was_accepted: false }),
         _ => Err(DeliverError::Failed { reached: true, detail: format!("/Ask HTTP {status}") }),
+    }
+}
+
+// Only apply this after the entire upload has been submitted. AirDrop uses
+// 200 as its receipt. An unexpected success, redirect or timeout does not
+// establish whether the peer committed the file.
+fn upload_receipt(status: u16) -> Result<Outcome, DeliverError> {
+    match status {
+        200 => Ok(Outcome::Sent),
+        400..=599 if !matches!(status, 408 | 504) => {
+            log::warn!("the receiver refused the upload (status {status})");
+            Ok(Outcome::Refused)
+        }
+        _ => Err(DeliverError::UnconfirmedResponse(status)),
     }
 }
 
@@ -872,10 +915,9 @@ pub async fn deliver(
     // This connection isn't reused after /Upload. The final response head
     // is decisive; never wait another idle interval for an optional body.
 
-    let status = resp.status();
-    if status != 200 {
-        log::warn!("the receiver refused the upload (status {status})");
-        return Ok(Outcome::Refused);
+    let receipt = upload_receipt(resp.status())?;
+    if receipt != Outcome::Sent {
+        return Ok(receipt);
     }
     let secs = started.elapsed().as_secs_f64().max(0.001);
     let wire = watch.wire.load(Ordering::Relaxed);
@@ -920,6 +962,65 @@ pub async fn deliver_urls(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn asking_reports_each_verified_offer_and_withdraws_it_before_retry() {
+        let (incoming, output) = crate::engine::tests::incoming();
+        let w = SendWatch::new(incoming.events.clone(), "tx".into(), 1,
+            CertificateDer::from(vec![42]), Box::new(|| {}));
+        w.connecting();
+        for _ in 0..2 {
+            w.reached.store(true, Ordering::Release);
+            w.awaiting_reply();
+            w.connecting(); // Backoff after losing the connection.
+            assert!(!w.reached.load(Ordering::Acquire));
+            w.connecting(); // Start of the next attempt.
+        }
+        let phases: Vec<_> = String::from_utf8_lossy(&output.lock().unwrap()).lines().map(|line| {
+            let msg: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(msg["state"], "asking");
+            msg["phase"].as_str().unwrap().to_owned()
+        }).collect();
+        assert_eq!(phases, ["connect", "ask", "connect", "ask", "connect"]);
+    }
+
+    #[test]
+    fn upload_receipt_distinguishes_refusal_from_uncertain_delivery() {
+        assert_eq!(upload_receipt(200).unwrap(), Outcome::Sent);
+        for status in [400, 401, 403, 413, 415, 422, 500, 507] {
+            assert_eq!(upload_receipt(status).unwrap(), Outcome::Refused, "HTTP {status}");
+        }
+        for status in [201, 202, 204, 206, 299, 301, 307, 408, 504] {
+            assert!(matches!(upload_receipt(status), Err(DeliverError::UnconfirmedResponse(code))
+                if code == status), "HTTP {status}");
+        }
+        // The same status during the offer still describes a different outcome.
+        assert_eq!(ask_result(403).unwrap(), Outcome::Declined);
+        assert!(matches!(ask_result(504), Err(DeliverError::Timeout { was_accepted: false })));
+    }
+
+    #[test]
+    fn unconfirmed_http_responses_do_not_degrade_the_route_but_missing_receipts_do() {
+        let (incoming, _) = crate::engine::tests::incoming();
+        let route = Route::default();
+        let watch = || {
+            let w = SendWatch::new(incoming.events.clone(), "tx".into(), 1_000_000,
+                CertificateDer::from(vec![42]), Box::new(|| {}));
+            assert!(w.route.set(route.clone()).is_ok());
+            w
+        };
+        let read_size = || route.history.lock().unwrap()
+            .plan(Instant::now(), Duration::ZERO, 1_000_000, false).read;
+        let normal = read_size();
+        for status in [204, 307, 408, 504] {
+            watch().unconfirmed_response(status);
+        }
+        assert_eq!(read_size(), normal);
+        for _ in 0..2 {
+            watch().state("failed", Some(1_000_000), Some("unconfirmed"), Some("timed out"));
+        }
+        assert!(read_size() < normal);
+    }
 
     #[test]
     fn upload_reuses_one_frame_without_stale_prefix_or_trailer() {

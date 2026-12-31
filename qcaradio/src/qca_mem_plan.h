@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* QMI_WLFW_REQUEST_MEM (0x35) -> QMI_WLFW_RESPOND_MEM (0x36) planner.
- * Implements both strict power-of-2 alignment (OpenBSD qwz) and 64 KiB alignment
- * with Linux ath12k's `target_mem_delayed` fallback (send empty 0x36 when a request
- * segment > 512 KiB cannot be satisfied, prompting WCN7850 hw2.0 firmware to retry
- * with <= 512 KiB segments). */
+ * Supports 64 KiB alignment (default for existing verified boards), strict power-of-2
+ * alignment (OpenBSD qwz), and AlignAuto (power-of-2 for > 512 KiB segments and 64 KiB
+ * for <= 512 KiB chunks, default for board 17AA:E0E6), paired with Linux ath12k's
+ * `target_mem_delayed` fallback (send empty 0x36 when a > 512 KiB request cannot be
+ * satisfied on Round 1, prompting WCN7850 hw2.0 firmware to retry with <= 512 KiB chunks). */
 #pragma once
 
 #include <cstddef>
@@ -22,8 +23,9 @@ namespace qca {
 
 enum class AlignPolicy {
   Align4K,   /* PAGE_SIZE (diagnostic comparison when <4 GiB is fragmented) */
-  Align64K,  /* Linux ath12k qmi.c */
-  AlignPow2, /* OpenBSD qwz(4): align base to power-of-2 >= segment size */
+  Align64K,  /* 64 KiB alignment (default for existing boards such as E0F7105B / 80001EAC) */
+  AlignPow2, /* OpenBSD qwz(4): align every segment base to power-of-2 >= size */
+  AlignAuto, /* Power-of-2 for > 512 KiB segments, 64 KiB for <= 512 KiB chunks (default for E0E617AA) */
 };
 
 enum class MemPlanStatus {
@@ -59,6 +61,12 @@ public:
 private:
   DmaPool &_pool;
 };
+
+/* Default WLFW segment alignment policy for a PCI subsystem board.
+ * Keeps Align64K for existing boards (E0F7105B, 80001EAC) and uses AlignAuto
+ * for Lenovo 17AA:E0E6 where hardware evidence showed SYSERR 0x0006000D on
+ * 64 KiB-aligned > 512 KiB Round-1 segments. */
+AlignPolicy default_wlfw_align_for_board(uint16_t subven, uint16_t subdev);
 
 /* Compute alignment required for a segment under the selected policy. */
 size_t wlfw_segment_align(uint32_t size, AlignPolicy policy);

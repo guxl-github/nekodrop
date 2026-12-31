@@ -192,7 +192,9 @@ impl Render for Confirm {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(material::background(w, cx))
+            // A popup may lack a usable DWM backdrop. Keep the theme and
+            // native chrome, but always paint behind the title and question.
+            .bg(Rgba { a: 1., ..material::background(w, cx) })
             .font_family(ui_face())
             .id("confirmation").role(Role::AlertDialog).aria_label(self.text.clone())
             .track_focus(&self.focus)

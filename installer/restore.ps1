@@ -27,16 +27,16 @@ $ErrorActionPreference = 'Continue'
 # driver/regproxy/winawdl_regproxy.inf, driver/winusb/nekodrop_winusb.inf,
 # installer/report.ps1 and install.ps1.
 $SupportedIntelIds = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'E440')
-$KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '8086:A370', '8086:2526', '10EC:C852', '10EC:C821', '10EC:B852', '10EC:B85B', '10EC:8922', '10EC:892B', '14C3:7902', '14C3:7920', '14C3:7961', '14C3:0608', '14C3:7922', '0B48:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738', '17CB:1107')
+$KnownCatalogIds = @($SupportedIntelIds | ForEach-Object { "8086:$_" }) + @('8086:272B', '8086:A370', '8086:2526', '8086:24FD', '10EC:C852', '10EC:C821', '10EC:B852', '10EC:B85B', '10EC:8922', '10EC:892B', '14C3:7902', '14C3:7920', '14C3:7961', '14C3:0608', '14C3:7922', '0B48:7922', '14C3:0616', '14C3:7925', '14C3:0717', '14C3:7927', '14C3:6639', '14C3:0738', '17CB:1107')
 # The USB adapters the radio drives over WinUSB ('vendor:device'), kept in step
 # with driver/winusb/nekodrop_winusb.inf and the installer/report tables.
-$KnownUsbCatalogIds = @('2357:0150', '0BDA:C820', '0BDA:B851', '0BDA:C811')
+$KnownUsbCatalogIds = @('A69C:88DE', '0DB0:991D', '2357:0150', '0BDA:C820', '0BDA:B851', '0BDA:C811')
 # PCI IDs whose automatic takeover and fallback restore are restricted to
 # verified OEM subsystem boards (matching driver/regproxy/winawdl_regproxy.inf
 # and rust/crates/nekodrop-service/src/card_catalog.rs). Devices already bound
 # to nekodrop's proxy are always restored regardless of subsystem.
 $VerifiedSubsysCatalogIds = @{
-  '17CB:1107' = @('E0F7105B', '80001EAC')
+  '17CB:1107' = @('E0F7105B', '80001EAC', 'E0E617AA')
 }
 # Composite USB adapters whose Wi-Fi function is a specific interface (matching
 # driver/winusb/nekodrop_winusb.inf). Keeps Bluetooth / composite parent nodes
@@ -57,8 +57,10 @@ $VendorProfiles = @{
   '17CB' = @{ Name = 'Qualcomm';         ProviderPatterns = @('Qualcomm');                          DownloadHint = 'your PC maker or Windows Update' }
   '168C' = @{ Name = 'Qualcomm Atheros'; ProviderPatterns = @('Qualcomm', 'Atheros');               DownloadHint = 'your PC maker or Windows Update' }
   '14E4' = @{ Name = 'Broadcom';         ProviderPatterns = @('Broadcom');                          DownloadHint = 'your PC maker or Windows Update' }
+  '0DB0' = @{ Name = 'MSI'; ProviderPatterns = @('Micro-Star', 'MSI', 'Realtek'); DownloadHint = 'msi.com or Windows Update' }
   '2357' = @{ Name = 'TP-Link';          ProviderPatterns = @('Realtek', 'TP-Link');                DownloadHint = 'tp-link.com or Windows Update' }
   '0BDA' = @{ Name = 'Realtek';          ProviderPatterns = @('Realtek');                           DownloadHint = 'realtek.com or Windows Update' }
+  'A69C' = @{ Name = 'UGREEN';           ProviderPatterns = @('AIC', 'UGREEN');                     DownloadHint = 'UGREEN or Windows Update' }
 }
 
 function Get-PciVendorDevice([string]$InstanceId) {
@@ -585,6 +587,7 @@ if ($SelfTest) {
   # 1. Supported Intel IDs and strict 4-hex boundary check.
   if ($SupportedIntelIds.Count -ne 19 -or $SupportedIntelIds -notcontains 'E440') { $fail += "expected 19 Intel IDs including E440, got $($SupportedIntelIds.Count)" }
   if ($KnownCatalogIds -notcontains '8086:A840') { $fail += '8086:A840 missing from known catalog IDs' }
+  if ($KnownCatalogIds -notcontains '8086:24FD') { $fail += '8086:24FD missing from known catalog IDs' }
   # An MT7927 on its vendor driver is still found when the proxy binding is gone.
   $mt7927Id = 'PCI\VEN_14C3&DEV_7927&SUBSYS_E0FE105B&REV_00\6&1'
   $picked = Resolve-RestoreTargetDevice @((Dev $mt7927Id 'mtkwecx' 'oem58.inf' 'MediaTek, Inc.')) @()
@@ -599,6 +602,16 @@ if ($SelfTest) {
   if ($null -ne (Resolve-RestoreTargetDevice @((Dev $wcn1EacSibling 'qcwlan' 'oem28.inf' 'Qualcomm Technologies, Inc.')) @())) {
     $fail += 'unlisted 17CB:1107 board 80011EAC was selected for restore'
   }
+  $wcn17AaId = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\6&1'
+  $picked17Aa = Resolve-RestoreTargetDevice @((Dev $wcn17AaId 'qcwlan' 'oem95.inf' 'Qualcomm Communications Inc.')) @()
+  if (-not $picked17Aa -or $picked17Aa.InstanceId -ne $wcn17AaId) { $fail += '17CB:1107 board E0E617AA not selected for restore' }
+  $wcn17AaSibling = 'PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01\6&1'
+  if ($null -ne (Resolve-RestoreTargetDevice @((Dev $wcn17AaSibling 'qcwlan' 'oem95.inf' 'Qualcomm Communications Inc.')) @())) {
+    $fail += 'unlisted 17CB:1107 board E0E717AA was selected for restore'
+  }
+  $iwm8265Id = 'PCI\VEN_8086&DEV_24FD&SUBSYS_10108086&REV_78\4&1'
+  $picked8265 = Resolve-RestoreTargetDevice @((Dev $iwm8265Id 'Netwtw10' 'oem10.inf' 'Intel')) @()
+  if (-not $picked8265 -or $picked8265.InstanceId -ne $iwm8265Id) { $fail += '8086:24FD not selected for restore' }
   foreach ($d in $SupportedIntelIds) {
     $id = "PCI\VEN_8086&DEV_$d&SUBSYS_00748086&REV_00\3&11583659&0&A3"
     $pci = Get-PciVendorDevice $id
@@ -757,6 +770,13 @@ if ($SelfTest) {
   )
   $usbPkg = Select-VendorInfPackage @() $usbVendorStore '2357' 'C:\Windows' { param($p) $p -like '*oem43.inf' } { param($p) '%Dev%=Install,USB\VID_2357&PID_0150' } -HardwareId 'USB\VID_2357&PID_0150'
   if ($usbPkg -ne 'C:\Windows\INF\oem43.inf') { $fail += "TP-Link USB vendor fallback picked '$usbPkg', want oem43.inf" }
+  # Match MSI's OEM provider even when Windows has several Realtek USB packages.
+  $msiId = 'USB\VID_0DB0&PID_991D'
+  $msiStore = $usbVendorStore + @((Drv 'oem82.inf' 'netrtwlanu.inf' "Micro-Star INT'L CO., LTD" 'Net' '12/17/2024 5001.19.113.3'))
+  $msiPkg = Select-VendorInfPackage @() $msiStore '0DB0' 'C:\Windows' { param($p) $p -like '*oem82.inf' } { param($p) "%MSI_991D.DeviceDesc%=RTL8852cu.ndi,$msiId" } -HardwareId $msiId
+  if ($msiPkg -ne 'C:\Windows\INF\oem82.inf') { $fail += "MSI vendor fallback picked '$msiPkg'" }
+  $msiDev = Dev "$msiId\1" 'rtwlanu6' 'oem82.inf' 'Micro-Star' 'MSI AXE5400'
+  if (-not (Resolve-RestoreTargetDevice @($msiDev) @())) { $fail += 'MSI vendor adapter not found' }
   $usbRealtekStore = @((Drv 'oem45.inf' 'netrtwlanu.inf' 'Realtek Semiconductor Corp.' 'Net' '06/01/2024 10.0.0.2'))
   $usbRtlPkg = Select-VendorInfPackage @() $usbRealtekStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' }
   if ($usbRtlPkg -ne 'C:\Windows\INF\oem45.inf') { $fail += "Realtek USB vendor fallback picked '$usbRtlPkg', want oem45.inf" }
@@ -903,7 +923,7 @@ if ($svc) {
   Set-Service NekoDropService -StartupType Disabled
   '   service stopped and disabled'
 }
-Get-Process nekodrop-radio, nekodrop-radio-iwm, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-qca, nekodrop-radio-mt, nekodrop-radio-mtk, awdld -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process nekodrop-radio, nekodrop-radio-iwm, nekodrop-radio-aic, nekodrop-radio-rtl, nekodrop-radio-rtw89, nekodrop-radio-qca, nekodrop-radio-mt, nekodrop-radio-mtk, awdld -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   Where-Object { $_.CommandLine -like '*airdrop*engine.py*' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

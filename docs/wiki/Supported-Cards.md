@@ -44,7 +44,8 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | MediaTek MT7925 / AMD RZ717 | 14C3:7925 14C3:0717 | 同时 / 按需 (5 GHz) | Diamond | 本次竞速来自 MT7925；钻石沿用历史实测，#547 尚未合入。 TX / RX: 40.25 / 14.85 MB/s. [#547](https://github.com/zheznanohana/nekodrop/issues/547) |
 | MediaTek MT7902 | 14C3:7902 | 同时 / 按需 (5 GHz) | Platinum | 并发仅限 5 GHz。 [#34](https://github.com/zheznanohana/nekodrop/issues/34) [#47](https://github.com/zheznanohana/nekodrop/issues/47) |
 | MediaTek MT7920 | 14C3:7920 | 同时 / 按需 (5 GHz) | Platinum | 两台 Acer Nitro 双向实测，另有 5 GHz 并发与驱动归还记录。 [#490](https://github.com/zheznanohana/nekodrop/issues/490) [#505](https://github.com/zheznanohana/nekodrop/issues/505) |
-| MediaTek MT7921 / AMD RZ608 | 14C3:7961 14C3:0608 | 按需 | Silver | 7961 实测发 41 / 收 49 MB/s；并发见 #644，尚未合入。 [#623](https://github.com/zheznanohana/nekodrop/issues/623) [#643](https://github.com/zheznanohana/nekodrop/issues/643) [#644](https://github.com/zheznanohana/nekodrop/issues/644) |
+| MediaTek MT7921 | 14C3:7961 · SUBSYS_46801A3B&REV_00 | 同时 / 按需 (5 GHz) | Silver | 仅此板型和修订号。路由器 161、AirDrop 149 实测双向收发。睡眠恢复和长时间负载待验证。 [#537](https://github.com/zheznanohana/nekodrop/issues/537) [#644](https://github.com/zheznanohana/nekodrop/issues/644) |
+| MediaTek MT7921 / AMD RZ608 | 14C3:7961 14C3:0608 | 按需 | Silver | 其他 MT7921 板型及 RZ608。7961 实测发 41 / 收 49 MB/s。 [#623](https://github.com/zheznanohana/nekodrop/issues/623) [#643](https://github.com/zheznanohana/nekodrop/issues/643) [#644](https://github.com/zheznanohana/nekodrop/issues/644) |
 | MediaTek MT7927 / AMD RZ738 | 14C3:7927 14C3:6639 14C3:0738 | 按需 | Silver | 实验性，单机双向。  |
 | Realtek RTL8852CE | 10EC:C852 | 按需 | Gold | 按需双向实测。  |
 | Realtek RTL8922AE | 10EC:8922 | 按需 | Gold | 双向 22–33 MB/s；不含 892B。 [#256](https://github.com/zheznanohana/nekodrop/issues/256) |
@@ -54,13 +55,17 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Realtek RTL8822CE | 10EC:C822 | 按需 | Silver | 单机双向，仍需更多样本。  |
 | Realtek RTL8821CE | 10EC:C821 | 按需 | Silver | Mac 双向已验证，3.5.0 正式版复测通过。 [#565](https://github.com/zheznanohana/nekodrop/issues/565) |
 | Realtek RTL8832CU / RTL8852CU · USB | 2357:0150 | 按需 · USB | Gold | TP-Link，200 MB 双向实测。 [#531](https://github.com/zheznanohana/nekodrop/issues/531) |
+| Realtek MSI GUAXE54 · RTL8852CU · USB | 0DB0:991D | 按需 · USB | Silver | 实验性，仅按需。修改版 3.8.2 在信道 6 双向实测。信道 149 发现不稳定，另一次测试成功接收并自动归还网卡。 [#840](https://github.com/zheznanohana/nekodrop/issues/840) |
 | Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | 按需 · USB | Silver | 仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
 | Realtek RTL8851BU · USB | 0BDA:B851 · MI_02 | 按需 · USB | Gold | 仅按需。双向 1 GB AirDrop 实测（PC→iPhone 4.6 MiB/s，iPhone→PC 7.5 MiB/s），内置蓝牙照常可用；2026-12-27 在 v3.7.2 正式版上 3 次空闲归还均自动连回原来的 Wi-Fi（16.2–22.2s），未连 Wi‑Fi 时不自动重连为设计。参数调优已无可测收益；旧记的约 5 分钟等待来自测试在 handback 窗口内调 netsh，service 约 2s 完成，测试已修且不影响正常使用。详见 RTL8851BU.md。 [#775](https://github.com/zheznanohana/nekodrop/issues/775) [#779](https://github.com/zheznanohana/nekodrop/issues/779) |
 | Realtek RTL8811CU · USB | 0BDA:C811 | 按需 · USB | Silver | 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
+| UGREEN AIC8800DC · USB | A69C:88DE | 按需 · USB | Silver | 实验性（Stage 3），仅 2.4 GHz 信道 6 / 20 MHz 单流；单机实测 iPhone 双向 AirDrop（约 0.1–0.2 MB/s）与自动归还 aicusbwifi。大文件调优与休眠恢复待测。  |
 | Intel AC 9560 · Jefferson Peak | 8086:A370 | 同时 / 按需 🧪 | Platinum | 仅 A370。v3.7.3 在路由器 149 信道并发模式下，同一 1.28 GB 文件双向实测通过（iPad→PC 34.8 MiB/s，PC→iPad 21.8 MiB/s），期间 Wi‑Fi 保持连接（ping 12–13 ms）；切回 Windows 后约 21 秒恢复 Wi‑Fi 并联网（按需模式空闲 90 秒交还约 15 秒重连）。v3.8.1 预览版新增跨信道并发，实测路由器 40、AirDrop 44，628 MB 文件双向传输通过。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) [#799](https://github.com/zheznanohana/nekodrop/issues/799) [#809](https://github.com/zheznanohana/nekodrop/issues/809) [#815](https://github.com/zheznanohana/nekodrop/issues/815) |
 | Intel AC 9260 · Thunder Peak | 8086:2526 | 按需 | Bronze | 实验性按需，与 9560（A370）共用后端，使用官方 9260 固件。 [#777](https://github.com/zheznanohana/nekodrop/issues/777) |
+| Intel AC 8265 · 8000 family | 8086:24FD | 按需 🧪 | Bronze | 已接入 8000 系列 API 36 后端和固件；尚未在 8265 实机验证启动、双向传输或还卡。  |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | 按需 | Silver | 仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · 80001EAC | 按需 | Silver | 单机实测：iPhone 双向小文件（信道 44）及 qcwlan 归还；大文件与长时间运行待测。 [#743](https://github.com/zheznanohana/nekodrop/issues/743) |
+| Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0E617AA | 按需 | Silver | 单机实测（Lenovo ThinkPad T14s Gen 6 / NCM825）：iPhone 双向传文件（信道 149，收 7.13 MB ~5.5 MiB/s、发 5.0 MiB 11.0 MiB/s）及 qcwlan 归还；大文件、信道 44 与休眠恢复待测。  |
 | Qualcomm WCN7850 · other boards | 17CB:1107 | 按需 | 适配中 | 未验证的 OEM 子系统不会自动接管（保持原厂 qcwlan，拒绝通用 BDF 回退）；需补充精确 BDF 与归还实测。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |
 | Intel BE213 | 8086:E340 · 03148086 | 同时 / 按需 🧪 | 适配中 | 仅 03148086 社区分支验证；尚未合入。 [#654](https://github.com/zheznanohana/nekodrop/issues/654) |
 | Realtek ASUS USB-AC58 / RTL8812BU | 0B05:19AA | 按需 · USB | 适配中 | 草稿，待编译及实机验证。 [#574](https://github.com/zheznanohana/nekodrop/issues/574) |

@@ -11,7 +11,7 @@ public sealed class RealtekBackend : IVendorBackend
     public RadioVendor Vendor => RadioVendor.Realtek;
     public string VendorId => "10EC";
     /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
-    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA"];
+    public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA", "0DB0"];
     public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8821Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtl8851UsbChip(), new Rtw89Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)

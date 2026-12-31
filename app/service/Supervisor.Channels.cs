@@ -57,7 +57,24 @@ public sealed partial class Supervisor
                                           TimeSpan sinceAwdlHeard) =>
         AwdlChannelPolicy.ChannelMoveReady(hop, sinceData, peerSteady, sinceStart, sinceAwdlHeard);
 
-    async Task MoveWhenIdle(int channel, (int Move, int Radio) generation)
+    internal static (int Target, bool Learnable) ResolveAutomaticPeerChannel(
+        AdapterProfile profile, int peerChannel, string country)
+    {
+        var target = RadioBackends.Chip(profile.Chip)
+            .ChannelFor(profile.LaunchChannel(peerChannel, 0), country);
+        return (target, target == peerChannel);
+    }
+
+    internal static (bool ShouldMove, int Target, bool Learnable) PlanAutomaticPeerChannel(
+        AdapterProfile profile, int currentChannel, int peerChannel, int pinChannel, bool avoid5GHz, string country)
+    {
+        if (pinChannel != 0 || avoid5GHz || peerChannel is not (44 or 149))
+            return (false, currentChannel, false);
+        var (target, learnable) = ResolveAutomaticPeerChannel(profile, peerChannel, country);
+        return (currentChannel != target, target, learnable);
+    }
+
+    async Task MoveWhenIdle(int channel, bool learnable, (int Move, int Radio) generation)
     {
         // Upstream waits 10 s without data before a move (kChannelMoveIdleUS).
         // No time limit: it gave up waiting after 120 s and moved anyway, which
@@ -69,18 +86,24 @@ public sealed partial class Supervisor
         {
             lock (_lock)
             {
-                if (!_wanted || _cfg.PinChannel != 0 || _channel == channel || generation != (_moveGen, _launchGen)) return;
+                var target = Chip.ChannelFor(_profile.LaunchChannel(channel, _cfg.PinChannel), _cfg.Country);
+                if (!_wanted || _cfg.PinChannel != 0 || _channel == target || generation != (_moveGen, _launchGen)) return;
                 if (PeerMoveReady(DateTime.UtcNow)) break;
             }
             await Task.Delay(1000);
         }
         Relaunch(channel, prepareChannelMove: () =>
         {
-            if (_channel == channel || !PeerMoveReady(DateTime.UtcNow)) return null;
-            return StageAutomaticChannelLearning(_cfg, channel, generation, (_moveGen, _launchGen), () =>
+            var target = Chip.ChannelFor(_profile.LaunchChannel(channel, _cfg.PinChannel), _cfg.Country);
+            if (_channel == target || !PeerMoveReady(DateTime.UtcNow)) return null;
+            if (!learnable)
+                return _cfg.PinChannel != 0 || generation != (_moveGen, _launchGen)
+                    ? null
+                    : () => Say($"peer channel mapped to {target}: moved there (country {_cfg.Country})");
+            return StageAutomaticChannelLearning(_cfg, target, generation, (_moveGen, _launchGen), () =>
             {
                 SaveLearnedRadioSettings("peer-channel", _cfg.Save, Say);
-                Say($"peer uses channel {channel}: moved there (country {_cfg.Country})");
+                Say($"peer uses channel {target}: moved there (country {_cfg.Country})");
             });
         });
     }

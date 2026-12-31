@@ -10,6 +10,9 @@ public sealed partial class Supervisor
 {
     const uint DeviceNotifyCallback = 2;
     const uint PbtApmResumeAutomatic = 0x0012;
+    const uint PbtApmSuspend = 0x0004;
+    const int SuspendBudgetMs = 1200;
+    const int SuspendGateWaitMs = 200;
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
@@ -35,6 +38,12 @@ public sealed partial class Supervisor
     DeviceNotifyCallbackRoutine? _powerCallback;
     IntPtr _powerNotifyHandle;
     long _powerResumeTicks;
+    bool _suspended, _resumeAfterSuspend;
+    // Keep the radio and its AWDL pipe client paired until DMA shutdown is proven.
+    bool _suspendRadioRetained, _cardTakeAttempted;
+    // Driver hand-back may outlive radio shutdown while holding _launchGate.
+    bool _radioCleanupVerified = true;
+    Wlan.Network? _resumeNetwork;
 
     void RegisterPowerNotification()
     {
@@ -84,8 +93,70 @@ public sealed partial class Supervisor
 
     uint OnPowerEvent(IntPtr context, uint type, IntPtr setting)
     {
+        // No managed exception may cross the native power-notification boundary.
+        try { HandlePowerEvent(type); }
+        catch (Exception e) { PowerEventFailed(e); }
+        return 0;
+    }
+
+    void PowerEventFailed(Exception e)
+    {
+        try
+        {
+            if (Chip.Traits.QuiesceBeforeSuspend) HoldSuspendRecovery();
+            Say("power: suspend/resume failed: " + e.Message);
+            Publish();
+        }
+        catch (Exception) { } // Includes errors from log/state subscribers and persistence.
+    }
+
+    void HoldSuspendRecovery()
+    {
+        lock (_lock)
+        {
+            _suspendRadioRetained = true;
+            _cfg.CardOffBus = _holdFirmwareRetry = true;
+            _resumeAfterSuspend = _wanted = false;
+            _resumeNetwork = null;
+            State = RadioState.Error;
+            _detail = "Wi-Fi radio cleanup could not be verified; driver switching remains paused.";
+            SaveConfig();
+        }
+    }
+
+    void HandlePowerEvent(uint type)
+    {
+        if (type == PbtApmSuspend && Chip.Traits.QuiesceBeforeSuspend)
+        {
+            SuspendRadio();
+        }
         if (type == PbtApmResumeAutomatic)
         {
+            bool suspended, resume, taken;
+            int epoch;
+            Wlan.Network? network;
+            lock (_lock)
+            {
+                suspended = _suspended;
+                resume = _suspended && _resumeAfterSuspend && !_cfg.CardOffBus
+                    && !_cfg.PausedAfterQuit && EffectiveMode() == NetMode.Concurrent;
+                taken = _cardTakeAttempted || _radio is not null;
+                epoch = _wifiEpoch;
+                network = _resumeNetwork;
+                _resumeNetwork = null;
+                _suspended = _resumeAfterSuspend = false;
+            }
+            if (suspended)
+            {
+                // Driver restore can wait behind a cancelled launch. Keep it off
+                // the native callback and do not disturb a native idle adapter.
+                _ = Task.Run(() =>
+                {
+                    try { ResumeRadio(resume, taken, epoch, network); }
+                    catch (Exception e) { PowerEventFailed(e); }
+                });
+                return;
+            }
             Volatile.Write(ref _powerResumeTicks, DateTime.UtcNow.Ticks);
             if (_wakeSignal.CurrentCount == 0)
             {
@@ -93,7 +164,63 @@ public sealed partial class Supervisor
                 catch (SemaphoreFullException) { }
             }
         }
-        return 0;
+    }
+
+    void ResumeRadio(bool resume, bool taken, int epoch, Wlan.Network? network)
+    {
+        if (taken)
+            Stop("Windows woke from sleep; restoring the native Wi-Fi driver", giveBack: true, background: false, resetCard: true, expectedEpoch: epoch);
+        lock (_lock)
+        {
+            if (_suspended || _wifiEpoch != epoch + (taken ? 1 : 0)) return;
+            if (resume && !_userOff) _net = network;
+            if (resume && !_cfg.CardOffBus && State == RadioState.Off) Start("resuming after sleep");
+        }
+    }
+
+    void SuspendRadio()
+    {
+        var budget = Stopwatch.StartNew();
+        lock (_lock)
+        {
+            if (_cts.IsCancellationRequested || _suspended) return;
+            _resumeAfterSuspend = _wanted || _stationRetained;
+            _resumeNetwork = _wifi == "connected" && !_userOff
+                && EffectiveMode() == NetMode.Concurrent ? _net : null;
+            _suspended = true;
+            _wanted = false;
+            ++_wifiEpoch;
+            ++_launchGen;
+            _wifiCancel.Cancel();
+            _queuedStart = _stoppingEpoch = _stationModeEpoch = -1;
+            _stationRetained = false;
+        }
+        var remaining = Math.Max(0, SuspendBudgetMs - (int)budget.ElapsedMilliseconds);
+        // Watchdog polling also owns this gate briefly. Allow it to finish,
+        // reserving most of the same callback budget for radio DMA cleanup.
+        if (!_launchGate.Wait(Math.Min(SuspendGateWaitMs, remaining)))
+        {
+            bool unverified;
+            lock (_lock) unverified = !_radioCleanupVerified || _cfg.CardOffBus;
+            if (unverified) HoldSuspendRecovery();
+            else lock (_lock) State = RadioState.Off;
+            Publish();
+            return;
+        }
+        try
+        {
+            Say("Windows is preparing to sleep; stopping the Wi-Fi radio before the device loses power");
+            remaining = Math.Max(0, SuspendBudgetMs - (int)budget.ElapsedMilliseconds);
+            var clean = KillDaemons(suspend: true, suspendTimeoutMs: remaining);
+            lock (_lock)
+            {
+                if (!clean) HoldSuspendRecovery();
+                else State = RadioState.Off;
+                _wifi = "";
+            }
+        }
+        finally { _launchGate.Release(); }
+        Publish();
     }
 
     async Task Watchdog(CancellationToken ct)
@@ -113,6 +240,7 @@ public sealed partial class Supervisor
         {
             try { await _wakeSignal.WaitAsync(2000, ct); }
             catch (OperationCanceledException) { break; }
+            lock (_lock) if (_suspended) continue;
             // A 2 s wait that took far longer (fallback) or an OS resume notification:
             // Windows slept. Keep wakePending sticky only while _launchGate is busy,
             // and drop it if a fresh post-wake launch has already started so a radio

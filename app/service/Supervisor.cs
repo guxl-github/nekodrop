@@ -20,7 +20,21 @@ public sealed partial class Supervisor : IDisposable
 
     readonly string _root = AppContext.BaseDirectory;
     readonly object _lock = new();
-    readonly ServiceConfig _cfg = ServiceConfig.Load();
+    readonly ServiceConfig _cfg;
+    readonly Action<ServiceConfig> _persist;
+    readonly Action<string> _logSink;
+
+    public Supervisor() : this(ServiceConfig.Load(), KnownNetworks.Load(), config => config.Save(), ServiceLogger.Enqueue) { }
+
+    internal Supervisor(ServiceConfig config, KnownNetworks known, Action<ServiceConfig> persist, Action<string> log)
+    {
+        _cfg = config;
+        _known = known;
+        _persist = persist;
+        _logSink = log;
+    }
+
+    void SaveConfig() => _persist(_cfg);
     /// <summary>The card being driven, for the settings ("Intel AX200"), "" when none was found.</summary>
     string _cardLabel = "";
     Process? _radio, _awdld;
@@ -29,7 +43,7 @@ public sealed partial class Supervisor : IDisposable
     Wlan.Network? _net;
     string _wifi = "";
     /* Wi-Fi management (the list, connect, forget, auto-connect) */
-    readonly KnownNetworks _known = KnownNetworks.Load();
+    readonly KnownNetworks _known;
     List<WifiSelection.AccessPoint> _scan = [], _scanPending = [];
     bool _scanBusy, _wantBootScan, _channelOpen;
     /// <summary>The running radio process is in the middle of a Wi-Fi scan (its own scan-started /
@@ -100,6 +114,7 @@ public sealed partial class Supervisor : IDisposable
     /// it is the Intel set, so those paths behave exactly as before the catalog.
     /// </summary>
     AdapterProfile _profile = CardCatalog.ActiveProfiles[0];
+    string _activeInstanceId = "";
     /// <summary>The card's chip module: every card-specific behaviour below asks it (Radio/RadioBackends.cs).</summary>
     IChipModule Chip => _profile.Module();
     AdapterCapabilities _caps = AdapterCapabilities.IntelDefault;
@@ -112,6 +127,7 @@ public sealed partial class Supervisor : IDisposable
     NetMode EffectiveMode()
     {
         var mode = CardCatalog.EffectiveMode(_cfg.Mode, _caps);
+        if (mode == NetMode.Concurrent && !_cfg.ConcurrentAllowed(_activeInstanceId)) return NetMode.OnDemand;
         /* Concurrent mode cannot join this Wi-Fi (#97): Windows keeps the card, AirDrop runs on demand. */
         return mode == NetMode.Concurrent && _fallbackReason != "" ? NetMode.OnDemand : mode;
     }
@@ -189,6 +205,22 @@ public sealed partial class Supervisor : IDisposable
     }
 
     void Publish() => Changed?.Invoke(Snapshot());
+
+    /// <summary>Updates the selected identity; returns whether a mode migration was saved.</summary>
+    bool SetCard(Card.Info? card)
+    {
+        lock (_lock)
+        {
+            _activeInstanceId = card?.InstanceId ?? "";
+            _cardLabel = card is null ? "" : $"{card.Profile.VendorName} {card.Profile.FamilyName}";
+            if (card is null) return false;
+            _profile = card.Profile;
+            _caps = card.Profile.Capabilities;
+            if (!_cfg.ApplyCardModeDefault(card.InstanceId)) return false;
+            SaveConfig();
+            return true;
+        }
+    }
 
     /// <summary>Called once when the service starts.</summary>
     public void Boot()
@@ -279,7 +311,7 @@ public sealed partial class Supervisor : IDisposable
         int epoch;
         lock (_lock)
         {
-            if (_cts.IsCancellationRequested || _cfg.PausedAfterQuit || (wake && _cfg.Mode == NetMode.Off)) return;
+            if (_cts.IsCancellationRequested || _suspended || _cfg.PausedAfterQuit || (wake && _cfg.Mode == NetMode.Off)) return;
             if (_quitHandBackEpoch == _wifiEpoch)
             {
                 // A quick reopen can request Wi-Fi before the native driver has finished starting.
@@ -316,11 +348,12 @@ public sealed partial class Supervisor : IDisposable
     internal static bool CanSkipModeStop(bool wanted, bool stopPending, bool vendorReturned, RadioState state, bool daemonsStopped) =>
         !wanted && (stopPending || (vendorReturned && state == RadioState.Off && daemonsStopped));
 
-    void Stop(string why, bool giveBack, bool background, bool resetCard = false)
+    void Stop(string why, bool giveBack, bool background, bool resetCard = false, int expectedEpoch = -1)
     {
         int epoch;
         lock (_lock)
         {
+            if (expectedEpoch >= 0 && (expectedEpoch != _wifiEpoch || _suspended)) return;
             if (background)
             {
                 if (_cts.IsCancellationRequested) return;
@@ -379,6 +412,12 @@ public sealed partial class Supervisor : IDisposable
             if (epoch != Volatile.Read(ref _wifiEpoch)) return;
             var sw = Stopwatch.StartNew();
             bool cleanRadio = KillDaemons();
+            lock (_lock)
+                if (_suspendRadioRetained || (Chip.Traits.QuiesceBeforeSuspend && _cfg.CardOffBus))
+                {
+                    State = RadioState.Error;
+                    return;
+                }
             bool restored = true;
             Say($"timing: radio stopped in {sw.ElapsedMilliseconds} ms (clean={cleanRadio})");
             if (giveBack && epoch == Volatile.Read(ref _wifiEpoch))

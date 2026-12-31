@@ -232,6 +232,30 @@ int main() {
 
   unsigned shutdown_failures = 0;
   probe_regs = {};
+  {
+    MtkDevice dev([](const std::string &) {});
+    MtkRecoveryTest::prepare_shutdown(dev);
+    assert(dev.close(true));
+    assert(probe_regs.wfsys_writes == 0 && probe_regs.clears == 1);
+    assert((probe_regs.dma & (MT_WFDMA0_GLO_CFG_TX_DMA_EN | MT_WFDMA0_GLO_CFG_RX_DMA_EN)) == 0);
+  }
+  probe_regs = {};
+  probe_regs.dma = MT_WFDMA0_GLO_CFG_TX_DMA_BUSY;
+  {
+    MtkDevice dev([](const std::string &) {});
+    MtkRecoveryTest::prepare_shutdown(dev);
+    assert(!dev.close(true));
+    assert(probe_regs.wfsys_writes == 0 && probe_regs.clears == 0);
+  }
+  probe_regs = {};
+  probe_regs.clear_succeeds = false;
+  {
+    MtkDevice dev([](const std::string &) {});
+    MtkRecoveryTest::prepare_shutdown(dev);
+    assert(!dev.close(true));
+    assert(probe_regs.wfsys_writes == 0 && probe_regs.clears == 1);
+  }
+  probe_regs = {};
   probe_regs.handshake_succeeds = false;
   {
     MtkDevice dev([](const std::string &) {});

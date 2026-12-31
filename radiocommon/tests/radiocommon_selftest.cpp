@@ -127,11 +127,20 @@ struct StationNegotiationTest final : StaDevice {
     m1[3] = 103;
     m1[5] = 0;
     m1[6] = 0x88;
-    m1[16] = 1;
+    m1[16] = 0;
     std::memset(&m1[81], 0, 26);
     s.handle_eapol(m1.data(), m1.size(), false);
     assert(s._ptk_ready && sent.size() == 32 + 107 + ie.size());
     assert(sent[32+106] == ie.size() && Bytes(sent.begin()+32+107, sent.end()) == ie);
+    assert(s.mic_ok(&sent[32], sent.size() - 32));
+    // AP retransmission of 1/4 with the same ANonce (higher replay counter) must
+    // reuse our existing SNonce so an in-flight 3/4 answering the first 2/4 passes MIC.
+    const Bytes first_snonce(s._snonce, s._snonce + 32);
+    auto m1_retry = m1;
+    m1_retry[16] = 1;
+    s.handle_eapol(m1_retry.data(), m1_retry.size(), false);
+    assert(Bytes(s._snonce, s._snonce + 32) == first_snonce);
+    assert(sent.size() == 32 + 107 + ie.size() && sent[32 + 16] == 1);
     assert(s.mic_ok(&sent[32], sent.size() - 32));
     // Substitute the fixture SNonce after checking the real random-nonce reply.
     for (unsigned i = 0; i < 32; ++i) s._snonce[i] = uint8_t(i + 32);

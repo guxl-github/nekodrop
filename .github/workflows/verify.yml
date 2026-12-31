@@ -230,6 +230,29 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Test AirDrop upload refusal and retry over loopback
+        if: ${{ inputs.crates == '' }}
+        shell: pwsh
+        run: |
+          $fixtures = @(cargo build --manifest-path rust\Cargo.toml --locked -p nekodrop-airdrop `
+              --example upload_refusal_loopback --message-format=json-render-diagnostics |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.kind -contains 'example' -and
+                           $_.target.name -eq 'upload_refusal_loopback' })
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($fixtures.Count -ne 1) { throw "Expected one AirDrop loopback fixture, found $($fixtures.Count)" }
+          $exe = $fixtures[0].executable
+          if ($exe -isnot [string] -or !$exe -or !(Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw 'Missing AirDrop loopback executable'
+          }
+          $env:NEKODROP_TEST_AIRDROP_LOOPBACK = $exe
+          # Keep the same package set as above to reuse the compiled test binaries.
+          cargo test --manifest-path rust\Cargo.toml --locked `
+              -p nekodrop-core -p nekodrop-desktop -p nekodrop-engine `
+              -p nekodrop-gpui -p nekodrop-win-platform -p nekodrop-win-shell `
+              upload_refusal_loopback -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   rust-release-selftests:
     if: ${{ github.event_name != 'pull_request' && !inputs.skip_selftests && inputs.crates == '' }}
     runs-on: windows-2025

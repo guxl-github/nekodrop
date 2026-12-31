@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "mtk_caps.h"
+#include "awdl_peer_caps.h"
 #include "mtk_dma.h"
 #include "mtk_regs.h"
 #include "proxy.h"
@@ -104,6 +105,9 @@ public:
 
   /* Starts raw 802.11 monitor/AWDL reception and hardware ACK for `address`. */
   bool start_monitor(uint8_t channel, unsigned width_mhz, const uint8_t address[6]);
+  /* Record the AWDL home PHY without tuning hardware (use set_channel for that).
+   * Channels <= 14 always use 20 MHz, regardless of the supplied width. */
+  void set_awdl_channel(uint8_t channel, unsigned width_mhz);
   bool set_channel(uint8_t channel, unsigned width_mhz, uint8_t switch_reason = CH_SWITCH_NORMAL);
   /* Stage-1 soft RX re-arm (SET_RX_PATH + CHANNEL_SWITCH + RX filter + ring doorbells). */
   bool refresh_rx_path();
@@ -114,6 +118,8 @@ public:
   bool peer_tx_ba_active(const uint8_t mac[6], uint8_t tid = 0) const;
   bool peer_tx_ba_amsdu(const uint8_t mac[6], uint8_t tid = 0) const;
   bool peer_rx_ba_active(const uint8_t mac[6], uint8_t tid = 0) const;
+  void note_peer_caps(const uint8_t *frame, size_t len);
+  TxParams peer_tx_params(const uint8_t mac[6], const TxParams &requested, bool prefer_ht = false) const;
 
   /* Second own address (own MAC 1, BSS 1) for the concurrent Wi-Fi station. */
   bool set_station_identity(const uint8_t addr[6], const uint8_t bssid[6]);
@@ -150,7 +156,7 @@ public:
   /* Polls RX data + MCU rings and invokes `on_rx` for each received 802.11 frame. */
   size_t poll(const RxHandler &on_rx);
 
-  bool close();
+  bool close(bool suspend = false);
 
   uint32_t chip_id() const { return _chip_id; }
   uint32_t hw_rev() const { return _hw_rev; }
@@ -183,6 +189,7 @@ public:
   bool use_long_tx_amsdu(const uint8_t mac[6], uint16_t max_mpdu);
 
 private:
+  friend struct MtkPeerCapsTest;
   friend struct MtkRecoveryTest;
   uint32_t translate_addr(uint32_t addr);
   uint32_t remap_l1(uint32_t addr);
@@ -246,6 +253,13 @@ private:
   int find_peer_wcid(const uint8_t mac[6]);
   int get_or_add_peer_wcid(const uint8_t mac[6]);
   bool mcu_set_peer_max_mpdu(uint8_t wcid, uint16_t max_mpdu);
+  static std::array<uint8_t, 104> build_peer_phy_update(
+      uint8_t wcid, const AwdlPeerCaps &caps, uint8_t bandwidth, uint8_t ht_ampdu);
+  static std::array<uint8_t, 68> build_peer_rate_update(
+      uint8_t wcid, const AwdlPeerCaps &caps, uint8_t ht_ampdu);
+  bool update_peer_phy(uint8_t wcid);
+  bool peer_phy_update_due(uint8_t wcid, uint64_t now) const;
+  void flush_peer_phy_updates();
   bool mcu_register_peer(uint8_t wcid, const uint8_t mac[6]);
   bool mcu_set_rx_ba(uint8_t wcid, const uint8_t mac[6], uint8_t tid, uint16_t ssn,
                      uint16_t winsize, bool amsdu, bool enable);
@@ -260,6 +274,11 @@ private:
   struct PeerEntry {
     bool in_use = false;
     std::array<uint8_t, 6> mac{};
+    AwdlPeerCaps caps;
+    uint8_t programmed_bw = 0;
+    bool phy_dirty = false;
+    uint64_t phy_retry_ms = 0;
+    uint8_t phy_attempts = 0;
     std::array<bool, 8> tx_ba_active{};
     std::array<bool, 8> tx_ba_amsdu{};
     std::array<bool, 8> rx_ba_active{};
@@ -268,8 +287,21 @@ private:
     LongAmsduGuard long_guard;
     uint64_t last_used_ms = 0;
   };
+  bool peer_phy_matches(const PeerEntry &peer) const;
+  bool peer_rate_ready(const PeerEntry &peer) const;
+  AwdlPeerCaps awdl_peer_caps(const uint8_t mac[6]) const {
+    return _peer_caps.get(mac).on_channel(_awdl_channel);
+  }
+  AwdlPeerCaps current_peer_caps(const uint8_t mac[6]) const {
+    return awdl_peer_caps(mac).on_channel(_channel);
+  }
+  uint8_t awdl_peer_bw(const AwdlPeerCaps &caps) const { return caps.bw(_awdl_width_mhz, _awdl_channel); }
+  uint8_t current_peer_bw(const AwdlPeerCaps &caps) const {
+    return caps.bw(std::min(_width_mhz, _awdl_width_mhz), _channel);
+  }
   struct TxTokenSlot {
     bool in_flight = false;
+    uint8_t wcid = 0; /* owner of every BA frame, including short MPDUs */
     uint8_t long_amsdu_wcid = 0; /* the peer, for a long A-MSDU */
     uint64_t ts_ms = 0;
   };
@@ -287,6 +319,7 @@ private:
   static constexpr uint16_t kTxNonBaTokenBase =
       kTxBaTokenBase + static_cast<uint16_t>(kTxBaTokenSlots);
   static constexpr uint64_t kTxTokenTimeoutMs = 300u;
+  static constexpr uint8_t kPeerPhyMaxAttempts = 3;
   static constexpr size_t kTxFirstSegBytes = 4092u; /* a TXP segment holds at most 4095 */
   using PendingAddba = PendingAddbaEntry;
   struct PendingBaOp {
@@ -320,6 +353,8 @@ private:
 
   uint8_t _channel = 149;
   unsigned _width_mhz = 80;
+  uint8_t _awdl_channel = 149;
+  unsigned _awdl_width_mhz = 80;
   uint8_t _rlm_ch = 0;
   unsigned _rlm_width = 0;
   std::string _country = "US";
@@ -343,6 +378,7 @@ private:
   Ring _rx_data;
 
   std::array<PeerEntry, MT792X_WTBL_RESERVED> _peers{}; /* slots 1..18 */
+  AwdlPeerCapsCache _peer_caps;
   std::array<PendingAddbaEntry, 32> _pending_addba{};
   std::array<PendingAddbaEntry, 32> _pending_tx_addba{};
   std::deque<PendingBaOp> _pending_ba_ops;

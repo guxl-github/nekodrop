@@ -652,7 +652,7 @@ async fn supervise(
 }
 
 fn forward(launch: &Launch, session: &Session, event: Value) {
-    let msg = if let Some(p) = &launch.plugin {
+    let mut msg = if let Some(p) = &launch.plugin {
         match p.process_incoming(&event, Instant::now()) {
             IncomingDecision::ForwardEvent(v) => v,
             IncomingDecision::Drop => return,
@@ -686,6 +686,12 @@ fn forward(launch: &Launch, session: &Session, event: Value) {
         return;
     }
     if msg["event"] == "send" {
+        // A refused /Upload follows an accepted /Ask. Report a terminal
+        // failure to both the send tracker and clients, distinct from a decline.
+        if launch.plugin.is_none() && launch.name == "airdrop" && msg["state"] == "refused" {
+            msg["state"] = json!("failed");
+            msg["reason"] = json!("upload_refused");
+        }
         let Some(id) = msg["id"].as_str() else { return };
         let mut sends = session.sends.lock().unwrap();
         if !sends.contains(id) {
@@ -707,6 +713,76 @@ fn forward(launch: &Launch, session: &Session, event: Value) {
 mod tests {
     use super::*;
     use nekodrop_contracts::plugin_manifest::PluginManifest;
+
+    fn event_channel(name: &str) -> (Launch, broadcast::Receiver<Value>) {
+        let (events, rx) = broadcast::channel(4);
+        let launch = Launch {
+            name: name.into(),
+            app: PathBuf::new(),
+            plugin: None,
+            events,
+            tasks: Default::default(),
+            gate: Default::default(),
+        };
+        (launch, rx)
+    }
+
+    #[test]
+    fn airdrop_upload_refusal_finishes_only_the_matching_send_once() {
+        let (launch, mut rx) = event_channel("airdrop");
+        let session = Arc::new(Session::default());
+        let (tx, mut commands) = mpsc::channel(2);
+        *session.input.lock().unwrap() = Some(tx);
+        let adapter = Adapter {
+            name: launch.name.clone(),
+            plugin: None,
+            session: session.clone(),
+            config: watch::channel(None).0,
+        };
+        session.sends.lock().unwrap().insert("other".into());
+        let send = json!({"do":"send", "id":"tx", "peer":"phone", "files":["a.txt"]});
+        for phase in ["upload", "receipt"] {
+            // Reuse the same ID to check that the first refusal retired it.
+            adapter.submit(&send).unwrap();
+            assert_eq!(commands.try_recv().unwrap(), send);
+            let refusal = json!({
+                "event":"send", "id":"tx", "state":"refused", "phase":phase,
+                "confirmed":false, "submitted":42
+            });
+            forward(&launch, &session, refusal.clone());
+            let event = rx.try_recv().unwrap();
+            assert_eq!(event["event"], "protocol.event");
+            assert_eq!(event["protocol"], "airdrop");
+            assert_eq!(event["data"], json!({
+                "event":"send", "id":"tx", "state":"failed", "reason":"upload_refused",
+                "phase":phase, "confirmed":false, "submitted":42
+            }));
+            assert_eq!(*session.sends.lock().unwrap(), HashSet::from(["other".to_owned()]));
+            forward(&launch, &session, refusal);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn airdrop_offer_declines_and_unrelated_events_keep_their_meaning() {
+        for (protocol, kind, state, terminal) in [
+            ("airdrop", "send", "declined", true),
+            ("airdrop", "send", "sending", false),
+            ("airdrop", "send", "sent", true),
+            ("airdrop", "send", "cancelled", true),
+            ("airdrop", "send", "failed", true),
+            ("airdrop", "answered", "refused", false),
+            ("localsend", "send", "refused", false),
+        ] {
+            let (launch, mut rx) = event_channel(protocol);
+            let session = Session::default();
+            session.sends.lock().unwrap().insert("tx".into());
+            let msg = json!({"event":kind, "id":"tx", "state":state});
+            forward(&launch, &session, msg.clone());
+            assert_eq!(rx.try_recv().unwrap()["data"], msg);
+            assert_eq!(session.sends.lock().unwrap().contains("tx"), !terminal);
+        }
+    }
 
     #[test]
     fn upgrade_dispatch_preserves_legacy_and_standalone_workers() {

@@ -152,25 +152,52 @@ pub async fn accept(stream: &mut TcpStream, me: &Identity) -> io::Result<(Sessio
     let request = read_frame(stream, STEP).await?;
     let offer = session.open_message(&request.payload)?;
     let fields = tlvs(unwrap(&offer, 7)?)?;
+    Ok((session, parse_offer(&fields, desktop_sender)?))
+}
+
+// The sender repeats the count in field 6 and groups files by extension in
+// field 7. Never log the group names or raw metadata, even on malformed input.
+fn grouped_count(data: &[u8]) -> Option<u64> {
+    let groups: BTreeMap<String, u64> = serde_json::from_slice(data).ok()?;
+    groups.values().try_fold(0u64, |sum, &n| {
+        if n == 0 { None } else { sum.checked_add(n) }
+    })
+}
+
+fn parse_offer(fields: &[(usize, &[u8])], desktop_sender: bool) -> io::Result<Offer> {
     let number = |tag| {
-        let text = std::str::from_utf8(field(&fields, tag)?).ok()?;
+        let text = std::str::from_utf8(field(fields, tag)?).ok()?;
         text.parse::<u64>().ok()
     };
     let (count, total) = number(3)
         .zip(number(4))
         .ok_or_else(|| bad("invalid offer"))?;
-    let count = usize::try_from(count).unwrap_or(0);
-    if !(1..=crate::dfile::MAX_FILES).contains(&count) {
-        return Err(bad("unsupported number of files"));
-    }
-    Ok((
-        session,
-        Offer {
-            count,
-            total,
-            desktop_sender,
-        },
-    ))
+    let valid = |n: u64| (1..=crate::dfile::MAX_FILES as u64).contains(&n);
+    let count = if valid(count) {
+        count
+    } else {
+        // Some folder offers report zero in field 3 (#828). Only accept a
+        // corroborated replacement; DFile still has to match count AND bytes.
+        let repeated = number(6);
+        let grouped = field(fields, 7).and_then(grouped_count);
+        let unique = [3, 4, 6, 7].iter().all(|tag| {
+            fields.iter().filter(|(t, _)| t == tag).count() == 1
+        });
+        match (repeated, grouped) {
+            (Some(n), Some(sum)) if count == 0 && unique && valid(n) && n == sum => n,
+            _ => {
+                let tags: Vec<_> = fields.iter().map(|(t, _)| *t).collect();
+                return Err(bad(format!(
+                    "unsupported number of files (count={count}, total={total}, tags={tags:?}, repeated={repeated:?}, grouped={grouped:?})"
+                )));
+            }
+        }
+    };
+    Ok(Offer {
+        count: count as usize,
+        total,
+        desktop_sender,
+    })
 }
 
 // ---- messages ----
@@ -303,6 +330,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_count_requires_matching_secondary_counts() {
+        // Use the reported field order, with synthetic file metadata.
+        let fields: &[(usize, &[u8])] = &[
+            (2, b"private-device"), (3, b"0"), (4, b"15"), (5, b"0"),
+            (6, b"3"), (7, br#"{".private":2,"":1}"#), (1, b"3"),
+        ];
+        let raw: Vec<_> = fields.iter().flat_map(|(t, v)| tlv(*t, v)).collect();
+        let parsed = tlvs(&raw).unwrap();
+        let offer = parse_offer(&parsed, false).unwrap();
+        assert_eq!((offer.count, offer.total, offer.desktop_sender), (3, 15, false));
+        let invalid: &[(usize, &[u8])] = &[
+            (3, b"65536"), (3, b"bad"), (4, b"-1"), (6, b"4"),
+            (6, b"0"), (7, b"{}"), (7, b"invalid"), (7, br#"{".private":0,"":3}"#),
+            (7, br#"{"a":18446744073709551615,"b":4}"#),
+        ];
+        for &(tag, value) in invalid {
+            let mut bad = fields.to_vec();
+            bad.iter_mut().find(|f| f.0 == tag).unwrap().1 = value;
+            let error = parse_offer(&bad, false).unwrap_err().to_string();
+            assert!(!error.contains("private"));
+        }
+        for tag in [3, 4, 6, 7] {
+            let mut changed = fields.to_vec();
+            changed.retain(|f| f.0 != tag);
+            assert!(parse_offer(&changed, false).is_err());
+            let mut duplicate = fields.to_vec();
+            duplicate.push((tag, b"0"));
+            assert!(parse_offer(&duplicate, false).is_err());
+        }
+        assert!(parse_offer(&[(3, b"0"), (4, b"1"), (6, b"65536"), (7, br#"{"x":65536}"#)], false).is_err());
+        assert_eq!(parse_offer(&[(3, b"2"), (4, b"0")], true).unwrap().count, 2);
+    }
 
     #[test]
     fn offers_count_extensions_and_keep_photos_apart() {

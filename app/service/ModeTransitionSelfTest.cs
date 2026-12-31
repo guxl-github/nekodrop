@@ -136,6 +136,24 @@ static class ModeTransitionSelfTest
         Check(launchedMove is not null && channelConfig.PeerChannel == 149 && automaticMoveLogs == 1,
               "a launched automatic move learns its channel and logs it once");
 
+        var msi = CardCatalog.MatchActive(@"USB\VID_0DB0&PID_991D")!;
+        var tplink = CardCatalog.MatchActive(@"USB\VID_2357&PID_0150")!;
+        for (int cycle = 0; cycle < 3; cycle++)
+        {
+            var skip149 = Supervisor.PlanAutomaticPeerChannel(msi, currentChannel: 6, peerChannel: 149, pinChannel: 0, avoid5GHz: false, country: "CN");
+            Check(!skip149.ShouldMove && skip149.Target == 6 && !skip149.Learnable,
+                  "GUAXE54 on channel 6 ignores repeated peer 149 announcements without restarting or learning 149");
+        }
+        var move44 = Supervisor.PlanAutomaticPeerChannel(msi, currentChannel: 6, peerChannel: 44, pinChannel: 0, avoid5GHz: false, country: "CN");
+        Check(move44.ShouldMove && move44.Target == 44 && move44.Learnable,
+              "GUAXE54 on channel 6 still moves to and learns peer channel 44");
+        var pinned149 = Supervisor.PlanAutomaticPeerChannel(msi, currentChannel: 149, peerChannel: 44, pinChannel: 149, avoid5GHz: false, country: "CN");
+        Check(!pinned149.ShouldMove && msi.LaunchChannel(6, 149) == 149,
+              "manual channel pins on GUAXE54 stay unaffected");
+        var otherCard149 = Supervisor.PlanAutomaticPeerChannel(tplink, currentChannel: 6, peerChannel: 149, pinChannel: 0, avoid5GHz: false, country: "CN");
+        Check(otherCard149.ShouldMove && otherCard149.Target == 149 && otherCard149.Learnable,
+              "other USB cards still move to and learn peer channel 149");
+
         // #227: clicking the mode that is already running must not stop the radio, but
         // everything that is not "the radio works in that mode" still has to run: the
         // way back after "the radio keeps failing", a pending fallback, a held retry.

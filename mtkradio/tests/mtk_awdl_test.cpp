@@ -2,8 +2,10 @@
 #include "awdl_follow.h"
 #include "awdl_peer_table.h"
 #include "awdl_policy.h"
+#include "coex_plan.h"
 #include "mtk_caps.h"
 #include "mtk_sniffer.h"
+#include "mtk_scan.h"
 #include "rx_ba_reorder.h"
 
 #include <array>
@@ -518,7 +520,8 @@ void test_follow_phone_on_our_clock() {
   phones.note_action(mac, f.data(), f.size(), t0, 1);
   phones.tick(t0, 1);
   const awdl_follow::Phone *p = phones.followed(t0);
-  assert(p);
+  assert(p && p->channel(t0) == 149);
+  assert(p->channel(t0 + kEntry * 8) == 44);
 
   /* Our clock runs three entries ahead of the phone's and up to a third of an entry off. */
   for (const auto off : {-20ms, 0ms, 20ms}) {
@@ -597,14 +600,38 @@ void test_map_peer_frame_to_awdl_channel() {
   assert(!awdl_follow::map_peer_frame(f.data(), f.size() - 1, 40, 44) && f == original);
 }
 
+void test_station_activity_ignores_periodic_unicast() {
+  awdl_follow::StationActivity activity;
+  uint64_t t = 1000000;
+  // Discovery continues well past the old 20 s hold, before and after a transfer.
+  const auto discovery = [&]() {
+    for (unsigned i = 0; i < 120; i++, t += 250000) activity.note_frame(t);
+    assert(!activity.moving(t));
+  };
+  discovery();
+  for (unsigned i = 0; i < 32; i++, t += 10000) activity.note_frame(t);
+  assert(activity.moving(t));
+  t += 2000000;
+  assert(activity.moving(t));
+  for (unsigned i = 0; i < 32; i++, t += 10000) activity.note_frame(t);
+  t += 2000000;
+  assert(activity.moving(t));
+  discovery();
+}
+
 void test_transfer_detector() {
-  awdl_follow::TransferDetector d;
+  awdl_follow::TransferDetector d, with_station;
   uint64_t t = 1000000;
   const auto half_second = [&](unsigned frames) {
     d.tick(t);
-    for (unsigned i = 0; i < frames; i++) d.note_frame(t + i * 1000);
+    with_station.tick(t, true);
+    for (unsigned i = 0; i < frames; i++) {
+      d.note_frame(t + i * 1000);
+      with_station.note_frame(t + i * 1000);
+    }
     t += 500000;
     d.tick(t);
+    with_station.tick(t, true);
   };
   for (int i = 0; i < 10; i++) half_second(39);
   assert(!d.active());
@@ -613,10 +640,13 @@ void test_transfer_detector() {
   assert(!d.active());
   half_second(40);
   half_second(40);
-  assert(d.active());
+  assert(d.active() && with_station.active());
   for (int i = 0; i < 14; i++) half_second(0); /* a stall */
-  assert(d.active());
-  for (int i = 0; i < 3; i++) half_second(0);
+  assert(d.active() && with_station.active());
+  for (int i = 0; i < 3; i++) half_second(2);
+  assert(!with_station.active()); /* discovery alone must release the router */
+  assert(d.active()); /* on demand still counts every unicast frame */
+  for (int i = 0; i < 16; i++) half_second(0);
   assert(!d.active());
 }
 
@@ -681,6 +711,129 @@ void test_frames_for_a_peer_elsewhere_wait_aside() {
   assert(!aside.take_front(q, 1) && aside.take_front(q, 1)); /* 1 had to go */
   aside.give_back(q);
   assert((q == std::deque<int>{2, 3, 4, 5}));
+}
+
+void test_router_keeps_two_entries() {
+  uint8_t away[16] = {};
+  awdl_follow::keep_two_router_entries(away);
+  for (uint8_t a : away) assert(!a); /* no router on another channel */
+  std::memcpy(away, awdl_plan::kDataInfraIdle, 16);
+  awdl_follow::keep_two_router_entries(away);
+  for (unsigned k = 0; k < 16; k++) assert(away[k] == (k == 7 || k == 15));
+  std::memcpy(away, awdl_plan::kDataInfraStream, 16);
+  awdl_follow::keep_two_router_entries(away);
+  assert(std::memcmp(away, awdl_plan::kDataInfraStream, 16) == 0);
+}
+
+void test_router_visit_ends_with_the_sleep_frame() {
+  awdl_follow::RouterStay stay;
+  /* The entry ends at 1 ms with a frame out until 4 ms. Frames take 2 ms to be reported, the
+   * sleep frame too, and the loop comes round every 0.5 ms. */
+  bool here = true, left = false;
+  uint64_t pending_until = 4000, left_us = 0;
+  unsigned sleeps = 0, wakes = 0;
+  for (uint64_t t = 500; t < 60000 && !left; t += 500) {
+    const bool planned = t < 1000, pending = t < pending_until;
+    if (planned || stay.longer(planned, true, here, pending, t)) {
+      if (!here) wakes++;
+      here = true;
+    } else if (here) {
+      here = false;
+      sleeps++;
+      pending_until = t + 2000;
+    } else if (!pending) {
+      left = true;
+      left_us = t;
+    }
+  }
+  assert(left && left_us == 6000 && sleeps == 1 && wakes == 0);
+
+  /* Frames that keep coming hold the card for 15 ms, not longer, however they are spaced. */
+  assert(!stay.longer(false, false, false, false, 10000)); /* left */
+  assert(stay.longer(false, true, true, true, 20000));
+  assert(!stay.longer(false, true, true, false, 25000));
+  assert(stay.longer(false, true, true, true, 34000));
+  assert(!stay.longer(false, true, true, true, 35000));
+  assert(!stay.longer(true, true, true, true, 40000)); /* the next entry starts over */
+  assert(stay.longer(false, true, true, true, 50000));
+}
+
+void test_dwell_on_awdl_channel_less_often() {
+  using awdl_follow::dwell_every_us;
+  assert(dwell_every_us(false, 0) == 5000000 && dwell_every_us(false, 29000000) == 5000000);
+  assert(dwell_every_us(false, 30000000) == 15000000);
+  assert(dwell_every_us(true, 0) == 30000000);
+  assert(2 * awdl_follow::kDiscoveryPassUs < dwell_every_us(false, 0));
+}
+
+void test_discovery_covers_phone_without_starving_gateway() {
+  using awdl_follow::discovery_on_router;
+  using awdl_follow::kDiscoveryPassUs;
+  constexpr uint64_t entry_us = 64 * 1024;
+  for (unsigned entry = 0; entry < 16; ++entry) {
+    const bool first = discovery_on_router(kDiscoveryPassUs - 1, entry, true);
+    assert(first != discovery_on_router(kDiscoveryPassUs, entry, true));
+    for (bool planned : {false, true})
+      assert(discovery_on_router(2 * kDiscoveryPassUs, entry, planned) == planned);
+  }
+  // Include both edges of discovery and vary its phase against the AWDL clock.
+  // Reserve at least 50 ms for a router visit, including the two channel moves.
+  for (uint64_t phase = 0; phase < 16 * entry_us; phase += entry_us / 4) {
+    uint64_t last_visit = 0, on_router = 0;
+    unsigned heard = 0;
+    constexpr uint64_t start = 1000000;
+    for (uint64_t t = 0; t < start + 2 * kDiscoveryPassUs + 1000000; t += 1000) {
+      const unsigned entry = static_cast<unsigned>(((phase + t) / entry_us) % 16);
+      const bool planned = entry >= 4;
+      const bool router = t < start ? planned : discovery_on_router(t - start, entry, planned);
+      if (!router && t >= start && t < start + 2 * kDiscoveryPassUs) heard |= 1u << entry;
+      on_router = router ? on_router + 1000 : 0;
+      if (on_router >= 50000) last_visit = t;
+      assert(t - last_visit < 1000000);
+    }
+    assert(heard == 0xffffu);
+  }
+}
+
+void test_station_plan() {
+  const uint8_t base[16] = {0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+  const auto keeps = [&base](const awdl_follow::StationPlan &p) {
+    return !p.following && !p.data_there && std::memcmp(p.away.data(), base, 16) == 0;
+  };
+  std::array<uint8_t, 16> phone{};
+  std::memcpy(phone.data(), kIdlePhone, 16);
+  using awdl_follow::station_plan;
+
+  /* Idle: with the phone on AWDL's channel, on the router's otherwise. */
+  auto p = station_plan(base, &phone, 44, 40, false, false, false);
+  assert(p.following && !p.data_there);
+  for (unsigned k = 0; k < 16; k++) assert(p.away[k] == (k != 10));
+  assert(keeps(station_plan(base, nullptr, 44, 40, false, false, false)));
+  assert(keeps(station_plan(base, &phone, 6, 40, false, false, false)));
+  /* Never on AWDL's channel, or hardly ever on another. */
+  phone[10] = 40;
+  assert(keeps(station_plan(base, &phone, 44, 40, false, false, false)));
+  phone.fill(44);
+  assert(keeps(station_plan(base, &phone, 44, 40, false, false, false)));
+
+  /* A transfer: data on both channels, at least two entries for the router. */
+  phone = {44, 44, 149, 44, 40, 40, 40, 40, 6, 149, 44, 149, 40, 40, 40, 40};
+  assert(keeps(station_plan(base, &phone, 44, 40, true, false, false)));
+  p = station_plan(base, &phone, 44, 40, true, true, false);
+  assert(p.following && p.data_there);
+  for (unsigned k = 0; k < 16; k++)
+    assert(p.away[k] == (phone[k] != 44) && p.data[k] == (phone[k] == 40));
+  phone.fill(44);
+  phone[3] = 40;
+  assert(keeps(station_plan(base, &phone, 44, 40, true, true, true)));
+  phone[4] = 149;
+  assert(keeps(station_plan(base, &phone, 44, 40, true, true, false)));
+  assert(station_plan(base, &phone, 44, 40, true, true, true).data_there); /* in use: kept */
+  phone.fill(40);
+  assert(keeps(station_plan(base, &phone, 44, 40, true, true, true)));
+  phone.fill(100); /* radar */
+  phone[0] = phone[1] = 44;
+  assert(keeps(station_plan(base, &phone, 44, 100, true, true, false)));
 }
 
 } // namespace
@@ -832,7 +985,44 @@ void test_connac2_rx_deadlines() {
   assert(output.size() == 7 && output.back() == 4 && r.late() == 1);
 }
 
+void test_scan_keeps_the_connected_router_serviced() {
+  using V = mtk::ScanVisit;
+  for (bool connected : {false, true}) {
+    V previous = V::Start;
+    unsigned probes = 0, since_awdl = 0, router_visits = 0, awdl_visits = 0;
+    unsigned away_ms = 0, longest_away_ms = 0;
+    for (unsigned steps = 0; steps < 100; ++steps) {
+      const auto next = mtk::next_scan_visit(previous, connected, probes == 0, probes == 25,
+                                            since_awdl);
+      if (next == V::Done) break;
+      if (connected && previous == V::Probe) assert(next == V::Station);
+      if (next == V::Probe) {
+        ++probes;
+        ++since_awdl;
+        away_ms += 250; // Worst passive dwell; HTTPS must not wait for the whole scan.
+      } else if (next == V::Station) {
+        ++router_visits;
+        if (away_ms > longest_away_ms) longest_away_ms = away_ms;
+        away_ms = 0;
+      } else {
+        ++awdl_visits;
+        since_awdl = 0;
+        away_ms += 200;
+      }
+      previous = next;
+    }
+    assert(probes == 25 && awdl_visits == 8);
+    assert(router_visits == (connected ? 26u : 0u));
+    if (connected) assert(longest_away_ms <= 450);
+  }
+  // Losing the association during a router visit still completes the scan.
+  assert(mtk::next_scan_visit(V::Station, false, false, false, 2) == V::Probe);
+  assert(mtk::next_scan_visit(V::Probe, false, false, true, 1) == V::Done);
+  assert(mtk::next_scan_visit(V::Start, true, true, true, 0) == V::Done);
+}
+
 int main() {
+  test_scan_keeps_the_connected_router_serviced();
   test_connac2_rx_deadlines();
   test_scoped_sniffer();
   test_pending_addba_matching_and_dup_reject();
@@ -851,8 +1041,14 @@ int main() {
   test_follow_the_phone_with_the_transfer();
   test_map_peer_frame_to_awdl_channel();
   test_transfer_detector();
+  test_station_activity_ignores_periodic_unicast();
   test_second_channel_in_a_transfer();
   test_frames_for_a_peer_elsewhere_wait_aside();
+  test_router_keeps_two_entries();
+  test_router_visit_ends_with_the_sleep_frame();
+  test_dwell_on_awdl_channel_less_often();
+  test_discovery_covers_phone_without_starving_gateway();
+  test_station_plan();
   std::puts("mtk_awdl_test: all tests passed");
   return 0;
 }

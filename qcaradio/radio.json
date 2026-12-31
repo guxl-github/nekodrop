@@ -32,6 +32,16 @@
       "vendorProviderPatterns": ["Qualcomm"],
       "minBarBytes": "0x200000",
       "subsystemPattern": "VEN_17CB&DEV_1107&SUBSYS_80001EAC(?=&|\\\\|$)"
+    },
+    {
+      "bus": "pcie",
+      "vendorId": "17CB",
+      "deviceId": "1107",
+      "vendorName": "Qualcomm",
+      "familyName": "WCN7850 (FastConnect 7800)",
+      "vendorProviderPatterns": ["Qualcomm"],
+      "minBarBytes": "0x200000",
+      "subsystemPattern": "VEN_17CB&DEV_1107&SUBSYS_E0E617AA(?=&|\\\\|$)"
     }
   ]
 }

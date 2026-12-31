@@ -42,7 +42,8 @@ bool select_regdb(std::span<const uint8_t> board2, uint16_t subven, uint16_t sub
 /* WCN7850 boards allowed for automatic takeover. Each has an exact BDF entry in
  * linux-firmware ath12k/WCN7850/hw2.0/board-2.bin (qmi-chip-id=2,qmi-board-id=255):
  *   105B:E0F7  PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B (MSI MS-7E59 / NCM865)
- *   1EAC:8000  PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC (ASUS TUF GAMING B650M-E, experimental) */
+ *   1EAC:8000  PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC (ASUS TUF GAMING B650M-E, experimental)
+ *   17AA:E0E6  PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA (Lenovo ThinkPad T14s Gen 6 / NCM825, experimental) */
 struct BoardId {
   uint16_t subven;
   uint16_t subdev;
@@ -50,8 +51,9 @@ struct BoardId {
 constexpr BoardId kVerifiedBoards[] = {
     {0x105Bu, 0xE0F7u},
     {0x1EACu, 0x8000u},
+    {0x17AAu, 0xE0E6u},
 };
-constexpr const char *kVerifiedBoardList = "105B:E0F7, 1EAC:8000";
+constexpr const char *kVerifiedBoardList = "105B:E0F7, 1EAC:8000, 17AA:E0E6";
 
 constexpr bool is_verified_board(uint16_t subven, uint16_t subdev) {
   for (const auto &b : kVerifiedBoards) {

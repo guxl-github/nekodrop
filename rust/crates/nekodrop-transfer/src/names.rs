@@ -3,6 +3,7 @@
 use regex::Regex;
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub const MAX_NAME_UNITS: usize = 255;
 pub const MAX_NAME_ATTEMPTS: u32 = 10_000;
@@ -44,11 +45,7 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn clean_leaf(name: &str) -> String {
-    let replaced = name.replace('\\', "/");
-    let leaf = replaced.rsplit('/').next().unwrap_or("");
-    let leaf: String = leaf.nfc().collect();
-    let cleaned = unsafe_char().replace_all(&leaf, "");
+fn finish_leaf(cleaned: &str) -> String {
     // Windows drops trailing dots and spaces itself, which would let two
     // different names land on one file.
     let cleaned = cleaned
@@ -63,13 +60,50 @@ fn clean_leaf(name: &str) -> String {
     }
 }
 
+fn clean_shortcut_prefix(label: &str) -> String {
+    // A URL label is already a single component. Keep the host even when
+    // the last URL segment contains a Windows path separator.
+    let label: String = label.replace(['/', '\\'], "-").nfc().collect();
+    if label.contains('\u{200d}') {
+        let mut cleaned = String::with_capacity(label.len());
+        for cluster in label.graphemes(true) {
+            // Keep internal emoji joiners only within a single grapheme.
+            if cluster.contains('\u{200d}')
+                && cluster.split('\u{200d}').all(|s| !s.is_empty() && !has_unsafe_char(s))
+            {
+                cleaned.push_str(cluster);
+            } else {
+                cleaned.push_str(&unsafe_char().replace_all(cluster, ""));
+            }
+        }
+        finish_leaf(&cleaned)
+    } else {
+        finish_leaf(&unsafe_char().replace_all(&label, ""))
+    }
+}
+
 /// A host and URL path form one stem, even when they contain dots.
 pub(crate) fn shortcut_name(label: &str) -> String {
-    let mut stem = clean_leaf(label);
     let budget = MAX_NAME_UNITS - format!("-{}.url", MAX_NAME_ATTEMPTS - 1).len();
+    // Include one extra grapheme to detect overflow. If filtering or NFC
+    // shortens the prefix, grow it geometrically until the boundary is known.
+    let mut count = budget + 1;
+    let mut stem = loop {
+        if label.len() <= count {
+            break clean_shortcut_prefix(label);
+        }
+        let Some((end, _)) = label.grapheme_indices(true).nth(count) else {
+            break clean_shortcut_prefix(label);
+        };
+        let prefix = clean_shortcut_prefix(&label[..end]);
+        if utf16_len(&prefix) > budget {
+            break prefix;
+        }
+        count = count.saturating_mul(2);
+    };
     let mut units = 0;
-    for (i, ch) in stem.char_indices() {
-        units += ch.len_utf16();
+    for (i, cluster) in stem.grapheme_indices(true) {
+        units += utf16_len(cluster);
         if units > budget {
             stem.truncate(i);
             break;
@@ -85,7 +119,9 @@ pub(crate) fn shortcut_name(label: &str) -> String {
 
 /// One non-hidden filesystem component from sender-controlled text.
 pub fn safe_name(name: &str, fallback: &str) -> String {
-    let cleaned = clean_leaf(name);
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let leaf: String = leaf.nfc().collect();
+    let cleaned = finish_leaf(&unsafe_char().replace_all(&leaf, ""));
     let (stem, ext) = split_ext(&cleaned);
     let mut stem = stem.to_string();
     while utf16_len(&stem) + utf16_len(ext) > MAX_NAME_UNITS && !stem.is_empty() {
@@ -104,8 +140,37 @@ pub fn numbered(name: &str, number: u32) -> String {
     if number == 0 {
         return name.to_string();
     }
+    let suffix = format!("-{number}");
+    let budget = MAX_NAME_UNITS - suffix.len();
     let (stem, ext) = split_ext(name);
-    format!("{stem}-{number}{ext}")
+    if name.len() <= budget || utf16_len(name) <= budget {
+        return format!("{stem}{suffix}{ext}");
+    }
+    // If the extension alone would consume the budget, number the entire
+    // component instead of losing the stem or inventing a shorter extension.
+    let ext_units = utf16_len(ext);
+    let (stem, ext, left) = if ext_units >= budget {
+        (name, "", budget)
+    } else {
+        (stem, ext, budget - ext_units)
+    };
+    format!("{}{suffix}{ext}", fit_stem(stem, left))
+}
+
+/// Longest whole-grapheme prefix within a Windows UTF-16 component budget.
+pub fn fit_stem(stem: &str, mut left: usize) -> &str {
+    if stem.len() <= left || utf16_len(stem) <= left {
+        return stem;
+    }
+    let mut end = 0;
+    for cluster in stem.graphemes(true) {
+        let Some(rest) = left.checked_sub(utf16_len(cluster)) else {
+            break;
+        };
+        left = rest;
+        end += cluster.len();
+    }
+    &stem[..end]
 }
 
 /// Unicode case folding close enough for comparing stored names.

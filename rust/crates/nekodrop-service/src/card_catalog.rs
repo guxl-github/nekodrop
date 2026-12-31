@@ -30,12 +30,14 @@ const AX201_SOF_HR_ID: &str = r"PCI\VEN_8086&DEV_7AF0&SUBSYS_00748086";
 const AX201_SOF_HR_7A70_ID: &str = r"PCI\VEN_8086&DEV_7A70&SUBSYS_00748086";
 const E440_GF_SUBSYS_ID: &str = r"PCI\VEN_8086&DEV_E440&SUBSYS_00948086";
 /// Qualcomm WCN7850 boards allowed for automatic takeover, each with an exact BDF
-/// in linux-firmware's board-2.bin: `105B:E0F7` (MSI MS-7E59 / NCM865) and
-/// `1EAC:8000` (ASUS TUF GAMING B650M-E, experimental). Other OEM boards stay on
+/// in linux-firmware's board-2.bin: `105B:E0F7` (MSI MS-7E59 / NCM865),
+/// `1EAC:8000` (ASUS TUF GAMING B650M-E, experimental), and
+/// `17AA:E0E6` (Lenovo ThinkPad T14s Gen 6 / NCM825, experimental). Other OEM boards stay on
 /// qcwlan until they have an exact BDF and qcwlan restore results.
-pub const WCN7850_VERIFIED_SUBSYS_IDS: [&str; 2] = [
+pub const WCN7850_VERIFIED_SUBSYS_IDS: [&str; 3] = [
     r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B",
     r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
+    r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA",
 ];
 /// 8086:A840 on these subsystems is an AX211 (GF radio), not a BE201 (Intel's netwtw6e.inf, #383).
 const AX211_BZ_SUBSYS_IDS: [&str; 4] = [
@@ -65,6 +67,8 @@ pub enum ChipKind {
     Rtl8821Usb,
     /// RTL8851BU (0BDA:B851, AX 1SS): native 8851B BB/RF on the Kestrel USB daemon.
     Rtl8851Usb,
+    /// AICSemi / UGREEN AIC8800DC (USB A69C:88DE, 2.4 GHz): nekodrop-radio-aic.exe over WinUSB.
+    Aic8800Dc,
     Rtw89,
     Mt7902,
     Mt7925,
@@ -75,7 +79,7 @@ pub enum ChipKind {
 }
 
 impl ChipKind {
-    /// All 12 built-in chip kinds (excluding external `Plugin`).
+    /// All 14 built-in chip kinds (excluding external `Plugin`).
     pub const BUILTINS: &'static [ChipKind] = &[
         ChipKind::Iwx,
         ChipKind::Iwm,
@@ -84,6 +88,7 @@ impl ChipKind {
         ChipKind::Rtl8852Usb,
         ChipKind::Rtl8821Usb,
         ChipKind::Rtl8851Usb,
+        ChipKind::Aic8800Dc,
         ChipKind::Rtw89,
         ChipKind::Mt7902,
         ChipKind::Mt7925,
@@ -164,6 +169,12 @@ impl AdapterCapabilities {
         supports_concurrent_wifi: false,
         ..Self::IWM
     };
+    /// Intel Wireless-AC 8265 (8086:24FD): 8000-family API 36 and legacy RX,
+    /// so it uses the iwmradio backend but stays on-demand pending hardware validation.
+    pub const IWM_8265: Self = Self {
+        supports_concurrent_wifi: false,
+        ..Self::IWM
+    };
     pub const RTL8852: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
@@ -179,6 +190,8 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x10000,
         station_on_24ghz: true,
     };
+    /// AIC8800DC (USB, 2.4 GHz ch 6): on-demand WinUSB radio, no register BAR.
+    pub const AIC8800_DC: Self = Self::RTL8852_USB;
     /// RTL8832CU (USB): monitor and inject only, and WinUSB maps no register BAR.
     pub const RTL8852_USB: Self = Self {
         supports_concurrent_wifi: false,
@@ -285,6 +298,20 @@ pub struct AdapterProfile {
 }
 
 impl AdapterProfile {
+    /// GUAXE54 reaches ready on 149 but was not discoverable there (#840).
+    /// Leave explicit pins and channel trials available for field testing.
+    pub fn launch_channel(&self, requested: i32, pin: i32) -> i32 {
+        if pin != 0 {
+            pin
+        } else if requested == 149 && self.bus == RadioBus::Usb
+            && self.vendor_id == "0DB0" && self.device_id == "991D"
+        {
+            6
+        } else {
+            requested
+        }
+    }
+
     /// The hardware ID Windows binds a driver to: `PCI\VEN_xxxx&DEV_yyyy` or `USB\VID_xxxx&PID_yyyy`.
     pub fn hardware_id(&self) -> String {
         hardware_id_of(self.bus, &self.vendor_id, &self.device_id)
@@ -395,6 +422,14 @@ fn is_rtl_composite_non_wlan_function(instance_id: &str) -> bool {
     };
     let function_id = rest.split(|c| c == '&' || c == '\\').next().unwrap_or("");
     function_id.len() == 2 && function_id != "02"
+}
+
+// Other MT7921 revisions and the RZ608 keep the on-demand fallback (#72).
+const MT7921_CONCURRENT_ID: &str = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00";
+
+/// Newly supported Concurrent boards must not inherit an old default as consent.
+pub fn concurrent_opt_in_key(instance_id: &str) -> Option<&'static str> {
+    matches_prefix_id(instance_id, MT7921_CONCURRENT_ID).then_some(MT7921_CONCURRENT_ID)
 }
 
 fn matches_prefix_id(instance_id: &str, prefix: &str) -> bool {
@@ -539,8 +574,12 @@ pub fn keep_ble_beacon_during_transfer(profile: &AdapterProfile, instance_id: &s
 }
 
 /// Whether `profile` is the BE211 (WH radio), not the AX211 that shares `8086:E440`.
+pub fn is_ax211_sc(profile: &AdapterProfile) -> bool {
+    *profile == ax211_sc_profile()
+}
+
 pub fn is_be211(profile: &AdapterProfile) -> bool {
-    profile.vendor_id == "8086" && profile.device_id == "E440" && *profile != ax211_sc_profile()
+    profile.vendor_id == "8086" && profile.device_id == "E440" && !is_ax211_sc(profile)
 }
 
 /// Whether `profile` is the BE200: the discrete `8086:272B`, or the BE200 model
@@ -646,6 +685,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "Wireless-AC 9260 (9000, experimental)",
             ChipKind::Iwm,
             AdapterCapabilities::IWM_9260,
+            INTEL_PROVIDERS,
+            None,
+        ),
+        // 8265 is 8000-family/API 36, not the 9000-family 9560/9260 profile.
+        // The backend has a separate firmware and legacy RX path; keep it on-demand.
+        pcie(
+            "8086",
+            "24FD",
+            "Intel",
+            "Wireless-AC 8265 (8000, experimental)",
+            ChipKind::Iwm,
+            AdapterCapabilities::IWM_8265,
             INTEL_PROVIDERS,
             None,
         ),
@@ -858,6 +909,25 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             QUALCOMM_PROVIDERS,
             None,
         ),
+        // MSI's RTL8852cu.ndi and devourer KestrelUsbIds.h agree on C8852C.
+        // Match this single-function adapter by VID:PID, never by brand alone.
+        AdapterProfile {
+            vendor_id: "0DB0".to_string(),
+            device_id: "991D".to_string(),
+            vendor_name: "MSI".to_string(),
+            family_name: "AXE5400 (RTL8852CU, experimental)".to_string(),
+            chip: ChipKind::Rtl8852Usb,
+            capabilities: AdapterCapabilities::RTL8852_USB,
+            bus: RadioBus::Usb,
+            active: true,
+            radio_family: None,
+            proxy_inf_name: USB_PROXY_INF.to_string(),
+            proxy_service: USB_PROXY_SERVICE.to_string(),
+            proxy_provider: PROXY_PROVIDER.to_string(),
+            vendor_provider_patterns: to_string_vec(&["Micro-Star", "MSI", "Realtek"]),
+            plugin_id: None,
+            plugin_launch: None,
+        },
         // TP-Link RTL8832CU (USB, C8852C die): WinUSB, on-demand only, no register BAR (1)
         AdapterProfile {
             vendor_id: "2357".to_string(),
@@ -931,6 +1001,24 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             proxy_service: USB_PROXY_SERVICE.to_string(),
             proxy_provider: PROXY_PROVIDER.to_string(),
             vendor_provider_patterns: to_string_vec(REALTEK_PROVIDERS),
+            plugin_id: None,
+            plugin_launch: None,
+        },
+        // UGREEN AIC8800DC (USB A69C:88DE, 2.4 GHz): WinUSB, on-demand only, ch 6 / 20 MHz, no BAR (1)
+        AdapterProfile {
+            vendor_id: "A69C".to_string(),
+            device_id: "88DE".to_string(),
+            vendor_name: "UGREEN".to_string(),
+            family_name: "AIC8800DC (USB, experimental)".to_string(),
+            chip: ChipKind::Aic8800Dc,
+            capabilities: AdapterCapabilities::AIC8800_DC,
+            bus: RadioBus::Usb,
+            active: true,
+            radio_family: None,
+            proxy_inf_name: USB_PROXY_INF.to_string(),
+            proxy_service: USB_PROXY_SERVICE.to_string(),
+            proxy_provider: PROXY_PROVIDER.to_string(),
+            vendor_provider_patterns: to_string_vec(&["AIC", "UGREEN"]),
             plugin_id: None,
             plugin_launch: None,
         },
@@ -1053,10 +1141,13 @@ pub fn classify_instance_id_with_plugins(
             }
             return Some(qca_wcn7850_unverified_profile());
         }
-        if let Some(builtin) = builtin_profiles()
+        if let Some(mut builtin) = builtin_profiles()
             .into_iter()
             .find(|p| p.bus == bus && p.vendor_id == vendor && p.device_id == device)
         {
+            if matches_prefix_id(instance_id, MT7921_CONCURRENT_ID) {
+                builtin.capabilities = AdapterCapabilities::MTK_CONCURRENT;
+            }
             return Some(builtin);
         }
         if let Some(plugin) = plugin_profiles.iter().find(|p| {
@@ -1263,6 +1354,16 @@ pub fn manual_models() -> Vec<ManualModel> {
             bus: RadioBus::Usb,
             vendor_name: "Realtek",
         },
+        ManualModel {
+            key: "aic8800dc",
+            name: "UGREEN AIC8800DC (USB, experimental)",
+            vendor_id: "A69C",
+            chip: ChipKind::Aic8800Dc,
+            capabilities: AdapterCapabilities::AIC8800_DC,
+            vendor_provider_patterns: &["AIC", "UGREEN"],
+            bus: RadioBus::Usb,
+            vendor_name: "UGREEN",
+        },
     ]
 }
 
@@ -1291,6 +1392,9 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     if m.chip == ChipKind::Rtl8821Usb && d == "B851" {
         return None;
     }
+    if m.chip == ChipKind::Aic8800Dc && d != "88DE" {
+        return None;
+    }
     // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (--mt7925 / --mt7927).
     let chip = if m.chip == ChipKind::Mt7902 && matches!(d.as_str(), "7925" | "0717") {
         ChipKind::Mt7925
@@ -1301,7 +1405,9 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     };
     let caps = if chip == ChipKind::Mt7927 {
         AdapterCapabilities::MT7927
-    } else if chip == ChipKind::Mt792x && matches!(d.as_str(), "7961" | "0608") {
+    } else if chip == ChipKind::Mt792x && matches!(d.as_str(), "7961" | "0608")
+        && !matches_prefix_id(instance_or_hw_id, MT7921_CONCURRENT_ID)
+    {
         AdapterCapabilities::MTK_ONDEMAND
     } else {
         m.capabilities
@@ -1363,6 +1469,32 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
+    fn mt7921_station_requires_the_tested_board_and_revision() {
+        let id = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00";
+        for target in [id.to_owned(), format!(r"{}\4&1", id.to_ascii_lowercase())] {
+            for profile in [match_active(&target), manual_profile(&target, "mt7922")] {
+                let caps = profile.unwrap().capabilities;
+                assert_eq!(caps, AdapterCapabilities::MTK_CONCURRENT);
+                assert!(!caps.station_on_24ghz);
+                assert_eq!(effective_mode(NetMode::Concurrent, &caps), NetMode::Concurrent);
+                assert_eq!(effective_mode(NetMode::OnDemand, &caps), NetMode::OnDemand);
+            }
+        }
+        for other in [
+            r"PCI\VEN_14C3&DEV_7961",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_01",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_000",
+            r"PCI\VEN_14C3&DEV_0608&SUBSYS_46801A3B&REV_00",
+        ] {
+            for profile in [match_active(other), manual_profile(other, "mt7922")] {
+                assert_eq!(profile.unwrap().capabilities, AdapterCapabilities::MTK_ONDEMAND, "{other}");
+            }
+        }
+    }
+
+    #[test]
     fn rtl8821ce_is_an_active_on_demand_profile() {
         let id = r"PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00\00E04CFFFEC8210100";
         let p = match_active(id).expect("10EC:C821 must be active");
@@ -1382,7 +1514,7 @@ mod tests {
     }
 
     #[test]
-    fn iwm_9560_is_an_active_concurrent_profile() {
+    fn iwm_profiles_use_family_specific_modes() {
         let id = r"PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3";
         let p = match_active(id).expect("8086:A370 must be active");
         assert_eq!(p.hardware_id(), r"PCI\VEN_8086&DEV_A370");
@@ -1407,12 +1539,21 @@ mod tests {
         assert!(!p.capabilities.supports_concurrent_wifi);
         assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
         assert!(match_active(r"PCI\VEN_8086&DEV_25260").is_none());
+
+        let p = match_active(r"PCI\VEN_8086&DEV_24FD&SUBSYS_10108086&REV_78\4&1")
+            .expect("8086:24FD must be active");
+        assert_eq!(p.hardware_id(), r"PCI\VEN_8086&DEV_24FD");
+        assert_eq!(p.family_name, "Wireless-AC 8265 (8000, experimental)");
+        assert_eq!((p.chip, p.capabilities.clone()), (ChipKind::Iwm, AdapterCapabilities::IWM_8265));
+        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
+        assert!(match_active(r"PCI\VEN_8086&DEV_24FD0").is_none());
     }
 
     #[test]
-    fn catalog_has_46_active_unique_valid_profiles() {
+    fn catalog_has_49_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 46);
+        assert_eq!(profiles.len(), 49);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1642,6 +1783,32 @@ mod tests {
     }
 
     #[test]
+    fn guaxe54_avoids_automatic_149_without_overriding_pins_or_other_boards() {
+        let msi = match_active(r"USB\VID_0DB0&PID_991D").unwrap();
+        let tplink = match_active(r"USB\VID_2357&PID_0150").unwrap();
+        assert_eq!(msi.launch_channel(149, 0), 6);
+        assert_eq!(msi.launch_channel(44, 0), 44);
+        assert_eq!(msi.launch_channel(6, 149), 149);
+        assert_eq!(msi.launch_channel(149, 44), 44);
+        assert_eq!(tplink.launch_channel(149, 0), 149);
+    }
+
+    #[test]
+    fn msi_axe5400_uses_on_demand_winusb() {
+        let m = match_active(r"usb\vid_0db0&pid_991d&rev_0000").unwrap();
+        assert_eq!(m.hardware_id(), r"USB\VID_0DB0&PID_991D");
+        assert_eq!(m.chip, ChipKind::Rtl8852Usb);
+        assert_eq!(m.proxy_service, "WinUSB");
+        assert_eq!(m.proxy_inf_name, "nekodrop_winusb.inf");
+        assert_eq!(effective_mode(NetMode::Concurrent, &m.capabilities), NetMode::OnDemand);
+        assert!(is_vendor_provider_match(&m, "Micro-Star INT'L CO., LTD"));
+        assert!(!is_vendor_provider_match(&m, "winairdrop project"));
+        assert!(match_active(r"USB\VID_0DB0&PID_991E").is_none());
+        assert!(match_active(r"USB\VID_0DB0&PID_991D0").is_none());
+        assert!(match_active(r"PCI\VEN_0DB0&DEV_991D").is_none());
+    }
+
+    #[test]
     fn rtl8832cu_usb_profile_and_bus_boundary() {
         let usb = match_active(r"USB\VID_2357&PID_0150\00e04c000001").unwrap();
         assert_eq!(usb.bus, RadioBus::Usb);
@@ -1719,7 +1886,7 @@ mod tests {
     #[test]
     fn manual_models_and_rules_match_csharp() {
         let models = manual_models();
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 17);
         let keys: HashSet<_> = models.iter().map(|m| m.key).collect();
         assert_eq!(keys.len(), models.len(), "duplicate manual model keys");
 
@@ -1752,7 +1919,7 @@ mod tests {
         let m7920 = manual_profile(r"PCI\VEN_14C3&DEV_7920", "mt7922").unwrap();
         assert_eq!(m7920.capabilities, AdapterCapabilities::MTK_CONCURRENT);
 
-        // MT7921 on-demand downgrade when chosen via mt7922 model
+        // A bare MT7921 ID still falls back to on-demand when chosen via mt7922.
         let m7961 = manual_profile(r"PCI\VEN_14C3&DEV_7961", "mt7922").unwrap();
         assert_eq!(m7961.chip, ChipKind::Mt792x);
         assert_eq!(m7961.capabilities, AdapterCapabilities::MTK_ONDEMAND);
@@ -1793,6 +1960,37 @@ mod tests {
         assert!(manual_profile(r"USB\VID_2357&PID_0150", "rtl8852ce").is_none());
         assert!(manual_profile(r"PCI\VEN_10EC&DEV_C852", "qu").is_none());
         assert!(manual_profile(r"PCI\VEN_8086&DEV_2723", "nope").is_none());
+
+        // AIC8800DC USB manual model is strictly scoped to A69C:88DE.
+        let maic = manual_profile(r"USB\VID_A69C&PID_88DE&REV_0100", "aic8800dc").unwrap();
+        assert_eq!(maic.bus, RadioBus::Usb);
+        assert_eq!(maic.chip, ChipKind::Aic8800Dc);
+        assert_eq!(maic.vendor_name, "UGREEN");
+        assert_eq!(maic.proxy_inf_name, "nekodrop_winusb.inf");
+        assert_eq!(maic.proxy_service, "WinUSB");
+        assert_eq!(maic.capabilities, AdapterCapabilities::AIC8800_DC);
+        assert!(manual_profile(r"USB\VID_A69C&PID_8D81&MI_02", "aic8800dc").is_none());
+        assert!(manual_profile(r"USB\VID_A69C&PID_88DF", "aic8800dc").is_none());
+        assert!(manual_profile(r"PCI\VEN_A69C&DEV_88DE", "aic8800dc").is_none());
+    }
+
+    #[test]
+    fn aic8800dc_usb_profile_matches_narrowly() {
+        let p = match_active(r"USB\VID_A69C&PID_88DE&REV_0100\00000001")
+            .expect("A69C:88DE must be active");
+        assert_eq!(p.hardware_id(), r"USB\VID_A69C&PID_88DE");
+        assert_eq!(p.bus, RadioBus::Usb);
+        assert_eq!(p.chip, ChipKind::Aic8800Dc);
+        assert_eq!(p.vendor_name, "UGREEN");
+        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert_eq!(p.capabilities.min_bar_bytes, 0);
+        assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
+        assert!(is_vendor_provider_match(&p, "AIC"));
+        assert!(is_vendor_provider_match(&p, "UGREEN"));
+        assert!(!is_vendor_provider_match(&p, "winairdrop project"));
+        assert!(match_active(r"usb\vid_a69c&pid_88de").is_some());
+        assert!(match_active(r"USB\VID_A69C&PID_8D81&MI_02").is_none());
+        assert!(match_active(r"USB\VID_A69C&PID_88DE0").is_none());
     }
 
     #[test]
@@ -1873,6 +2071,37 @@ mod tests {
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_8000105B&REV_01\4&1",
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC0&REV_01\4&1",
             r"PCI\VEN_17CB&DEV_1103&SUBSYS_80001EAC&REV_01\4&1",
+        ] {
+            assert!(match_active(other).is_none(), "{other} must stay on its own driver");
+            assert!(manual_profile(other, "wcn7850").is_none(), "{other}");
+            assert!(wcn7850_verified_subsys_id(other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn qca_wcn7850_accepts_17aae0e6_and_rejects_near_misses() {
+        let first = match_active(r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1").unwrap();
+        for id in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\4&1",
+            r"pci\ven_17cb&dev_1107&subsys_e0e617aa&rev_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA",
+        ] {
+            let p = match_active(id).unwrap_or_else(|| panic!("{id} must be active"));
+            assert_eq!(p, first, "{id} must use the same WCN7850 profile");
+            assert!(manual_profile(id, "wcn7850").is_some(), "{id}");
+            assert!(keep_ble_beacon_during_transfer(&p, id), "{id}");
+            assert_eq!(
+                wcn7850_verified_subsys_id(id),
+                Some(r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA"),
+                "{id}"
+            );
+        }
+        for other in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_17AAE0E6&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E6105B&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA0&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1103&SUBSYS_E0E617AA&REV_01\4&1",
         ] {
             assert!(match_active(other).is_none(), "{other} must stay on its own driver");
             assert!(manual_profile(other, "wcn7850").is_none(), "{other}");

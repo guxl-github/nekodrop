@@ -47,10 +47,24 @@ void DmaPoolAllocator::release_all() {
   /* DmaPool owns pages for its entire lifetime (released only after chip reset). */
 }
 
+AlignPolicy default_wlfw_align_for_board(uint16_t subven, uint16_t subdev) {
+  if (subven == 0x17AAu && subdev == 0xE0E6u) {
+    return AlignPolicy::AlignAuto;
+  }
+  return AlignPolicy::Align64K;
+}
+
 size_t wlfw_segment_align(uint32_t size, AlignPolicy policy) {
   constexpr size_t k64K = 64u * 1024u;
   if (policy == AlignPolicy::Align4K) return 4096u;
   if (policy == AlignPolicy::AlignPow2) {
+    return next_pow2_at_least(size, k64K);
+  }
+  if (policy == AlignPolicy::AlignAuto && size > kDelayedMemChunkLimit) {
+    /* WCN7850 hw2.0 rejects > 512 KiB Round-1 RESPOND_MEM bases that are only
+     * 64 KiB aligned (SYSERR 0x0006000D in cmnos_thread_patch.c on unfragmented
+     * high-RAM hosts). Require power-of-2 alignment for > 512 KiB segments while
+     * keeping <= 512 KiB target_mem_delayed chunks at 64 KiB alignment. */
     return next_pow2_at_least(size, k64K);
   }
   return k64K;

@@ -18,6 +18,8 @@ use std::process::Command;
 pub const LINUX_FIRMWARE_COMMIT: &str = "a1ebb5ad7eae3caca60b8b3db5792cf43339ba58";
 /// Pinned `ForbiddenItlwm` commit matching `scripts/fetch-deps.ps1`.
 pub const FORBIDDEN_ITLWM_COMMIT: &str = "96ff71e0211789239f6fbf6b64ac8e7fd22b41aa";
+/// Pinned `idawnlight/AIC8800DC` commit matching `scripts/fetch-deps.ps1`.
+pub const AIC8800DC_COMMIT: &str = "76f12f44ab397609aaad7be60d6022f9ae4a7779";
 
 // An independent, versioned branch: the main source mirror can be refreshed separately.
 const GITEE_FIRMWARE: &str = "https://gitee.com/nanonoan/nekodrop/raw/firmware-v1/firmware";
@@ -28,6 +30,8 @@ pub enum FirmwareOrigin {
     LinuxFirmware(&'static str),
     /// File under `ForbiddenItlwm`'s `itlwm/firmware/` directory.
     ForbiddenItlwm,
+    /// Path relative to `idawnlight/AIC8800DC` repository root (e.g. `fw/aic8800DC/...`).
+    Aic8800Dc(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +69,14 @@ impl FirmwareBlob {
                 out.push(format!(
                     "https://cdn.jsdelivr.net/gh/retropineaple/ForbiddenItlwm@{FORBIDDEN_ITLWM_COMMIT}/itlwm/firmware/{}",
                     self.name
+                ));
+            }
+            FirmwareOrigin::Aic8800Dc(rel) => {
+                out.push(format!(
+                    "https://raw.githubusercontent.com/idawnlight/AIC8800DC/{AIC8800DC_COMMIT}/{rel}"
+                ));
+                out.push(format!(
+                    "https://cdn.jsdelivr.net/gh/idawnlight/AIC8800DC@{AIC8800DC_COMMIT}/{rel}"
                 ));
             }
         }
@@ -224,6 +236,13 @@ const IWL_9260_JF: FirmwareBlob = FirmwareBlob {
     origin: FirmwareOrigin::LinuxFirmware("intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode"),
 };
 
+// ---- Intel 8000-series (Wireless-AC 8265, 8086:24FD) linux-firmware blob ----
+const IWL_8265: FirmwareBlob = FirmwareBlob {
+    name: "iwlwifi-8265-36.ucode",
+    sha256: "1336AFCD028ED094D1FE33893C84C273BB5711BE52970040344A75A12F276D56",
+    origin: FirmwareOrigin::LinuxFirmware("intel/iwlwifi/iwlwifi-8265-36.ucode"),
+};
+
 // ---- Realtek RTL8922AE blobs ----
 const RTW8922A_0: FirmwareBlob = FirmwareBlob {
     name: "rtw8922a_fw.bin",
@@ -330,6 +349,23 @@ const WCN7850_BOARD2: FirmwareBlob = FirmwareBlob {
     origin: FirmwareOrigin::LinuxFirmware("ath12k/WCN7850/hw2.0/board-2.bin"),
 };
 
+// ---- AICSemi / UGREEN AIC8800DC U02 USB blobs ----
+const AIC8800DC_PATCH: FirmwareBlob = FirmwareBlob {
+    name: "fmacfw_patch_8800dc_u02.bin",
+    sha256: "69D3AC2038DA3B8E652ED1EC5079598CEB6DF51DB7B87B1D33F6D3C820C86A6F",
+    origin: FirmwareOrigin::Aic8800Dc("fw/aic8800DC/fmacfw_patch_8800dc_u02.bin"),
+};
+const AIC8800DC_PATCH_TBL: FirmwareBlob = FirmwareBlob {
+    name: "fmacfw_patch_tbl_8800dc_u02.bin",
+    sha256: "62D53A223EDA1EA064BA82A6FE67829D0720E9F4E87D26763FD13316CCD2A90B",
+    origin: FirmwareOrigin::Aic8800Dc("fw/aic8800DC/fmacfw_patch_tbl_8800dc_u02.bin"),
+};
+const AIC8800DC_CALIB: FirmwareBlob = FirmwareBlob {
+    name: "fmacfw_calib_8800dc_u02.bin",
+    sha256: "DB3C90BA2336F71B87F2E2B92E71B6B395422E146E64E6863013D553BAA90B48",
+    origin: FirmwareOrigin::Aic8800Dc("fw/aic8800DC/fmacfw_calib_8800dc_u02.bin"),
+};
+
 const INTEL_QU_SET: &[FirmwareBlob] = &[
     IWL_QU_B0_HR,
     IWL_QU_B0_JF,
@@ -362,6 +398,7 @@ const INTEL_MA_7E40_SET: &[FirmwareBlob] = &[IWL_MA_GF, IWL_MA_GF_PNVM, IWL_MA_H
 const INTEL_SC_E440_SET: &[FirmwareBlob] = &[IWL_SC_GF, IWL_SC_WH];
 const INTEL_9000_SET: &[FirmwareBlob] = &[IWL_9000_JF];
 const INTEL_9260_SET: &[FirmwareBlob] = &[IWL_9260_JF];
+const INTEL_8265_SET: &[FirmwareBlob] = &[IWL_8265];
 const RTW8922A_SET: &[FirmwareBlob] = &[RTW8922A_0, RTW8922A_1, RTW8922A_2, RTW8922A_3, RTW8922A_4];
 const MT7902_SET: &[FirmwareBlob] = &[MT7902_RAM, MT7902_PATCH];
 const MT7921_SET: &[FirmwareBlob] = &[MT7961_PATCH_1A, MT7961_RAM_1A, MT7961_PATCH_1, MT7961_RAM_1];
@@ -369,6 +406,7 @@ const MT7922_SET: &[FirmwareBlob] = &[MT7922_PATCH, MT7922_RAM];
 const MT7925_SET: &[FirmwareBlob] = &[MT7925_RAM, MT7925_PATCH];
 const MT7927_SET: &[FirmwareBlob] = &[MT6639_RAM, MT6639_PATCH];
 const WCN7850_SET: &[FirmwareBlob] = &[WCN7850_AMSS, WCN7850_M3, WCN7850_BOARD2];
+const AIC8800DC_SET: &[FirmwareBlob] = &[AIC8800DC_PATCH, AIC8800DC_PATCH_TBL, AIC8800DC_CALIB];
 const EMBEDDED_SET: &[FirmwareBlob] = &[];
 
 /// Parses either `"VID:PID"` or a Windows PnP instance/hardware ID
@@ -438,10 +476,12 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         ("8086", "A370") => Some(INTEL_9000_SET),
         // Intel 9000-series PCIe card (Wireless-AC 9260, Thunder Peak B0)
         ("8086", "2526") => Some(INTEL_9260_SET),
+        // Intel 8000-series PCIe card (Wireless-AC 8265, API 36)
+        ("8086", "24FD") => Some(INTEL_8265_SET),
         // Realtek RTL8922AE / RTL8922AE-VS
         ("10EC", "8922" | "892B") => Some(RTW8922A_SET),
         // Realtek devourer-based PCIe & USB adapters (embedded firmware)
-        ("10EC", "B852" | "B85B" | "C852" | "C821" | "C822") | ("2357", "0150") | ("0BDA", "C820" | "C811" | "B851") => {
+        ("10EC", "B852" | "B85B" | "C852" | "C821" | "C822") | ("0DB0", "991D") | ("2357", "0150") | ("0BDA", "C820" | "C811" | "B851") => {
             Some(EMBEDDED_SET)
         }
         // MediaTek MT7902
@@ -456,6 +496,8 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         ("14C3", "7927" | "6639" | "0738") => Some(MT7927_SET),
         // Qualcomm WCN7850 (FastConnect 7800)
         ("17CB", "1107") => Some(WCN7850_SET),
+        // AICSemi / UGREEN AIC8800DC (USB)
+        ("A69C", "88DE") => Some(AIC8800DC_SET),
         _ => None,
     }
 }
@@ -790,6 +832,12 @@ mod tests {
         assert_eq!(qca[1].name, "m3.bin");
         assert_eq!(qca[2].name, "board-2.bin");
 
+        let aic = plan_for_devices(&["USB\\VID_A69C&PID_88DE&REV_0100".into()]).unwrap();
+        assert_eq!(aic.len(), 3);
+        assert_eq!(aic[0].name, "fmacfw_patch_8800dc_u02.bin");
+        assert_eq!(aic[1].name, "fmacfw_patch_tbl_8800dc_u02.bin");
+        assert_eq!(aic[2].name, "fmacfw_calib_8800dc_u02.bin");
+
         // 8086:7740 covers AX203, AX211 and (on the FM radio) the BE201 (#347).
         let bz7740 = plan_for_devices(&["8086:7740".into()]).unwrap();
         assert_eq!(bz7740.len(), 5);
@@ -803,6 +851,9 @@ mod tests {
         let iwm9260 = plan_for_devices(&["PCI\\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\\3&1".into()]).unwrap();
         assert_eq!(iwm9260.len(), 1);
         assert_eq!(iwm9260[0].name, "iwlwifi-9260-th-b0-jf-b0-46.ucode");
+        let iwm8265 = plan_for_devices(&["PCI\\VEN_8086&DEV_24FD&SUBSYS_10108086&REV_78\\4&1".into()]).unwrap();
+        assert_eq!(iwm8265.len(), 1);
+        assert_eq!(iwm8265[0].name, "iwlwifi-8265-36.ucode");
     }
 
     #[test]
@@ -811,14 +862,14 @@ mod tests {
             "8086:02F0", "8086:06F0", "8086:34F0", "8086:3DF0", "8086:4DF0", "8086:43F0",
             "8086:A0F0", "8086:2723", "8086:2725", "8086:7A70", "8086:7AF0", "8086:51F0",
             "8086:51F1", "8086:54F0", "8086:7F70", "8086:272B", "8086:7740", "8086:A840",
-            "8086:7E40", "8086:E440", "8086:A370", "8086:2526", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
-            "10EC:C821", "10EC:C822", "2357:0150", "0BDA:C820", "0BDA:B851", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
+            "8086:7E40", "8086:E440", "8086:A370", "8086:2526", "8086:24FD", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
+            "10EC:C821", "10EC:C822", "0DB0:991D", "2357:0150", "0BDA:C820", "0BDA:B851", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
             "14C3:7922", "0B48:7922", "14C3:0616", "14C3:7925", "14C3:0717", "14C3:7927", "14C3:6639",
-            "14C3:0738", "17CB:1107",
+            "14C3:0738", "17CB:1107", "A69C:88DE",
         ];
         let plan = plan_for_devices(&all_ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())
             .expect("every supported card must map");
-        assert_eq!(plan.len(), 48);
+        assert_eq!(plan.len(), 52);
         for b in &plan {
             assert_eq!(b.sha256.len(), 64, "bad sha256 len for {}", b.name);
             assert!(
@@ -830,7 +881,9 @@ mod tests {
             assert_eq!(urls.len(), 3);
             assert_eq!(urls[1], format!("{GITEE_FIRMWARE}/{}", b.name));
             assert!(urls[0].starts_with(match b.origin {
-                FirmwareOrigin::ForbiddenItlwm => "https://raw.githubusercontent.com/",
+                FirmwareOrigin::ForbiddenItlwm | FirmwareOrigin::Aic8800Dc(_) => {
+                    "https://raw.githubusercontent.com/"
+                }
                 FirmwareOrigin::LinuxFirmware(_) => "https://gitlab.com/",
             }));
             assert_eq!(&b.urls(Some("https://example.org/fw"))[1..], urls.as_slice());

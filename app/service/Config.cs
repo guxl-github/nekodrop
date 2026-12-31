@@ -28,6 +28,30 @@ public sealed class ServiceConfig
 {
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public NetMode Mode { get; set; } = NetMode.Concurrent;
+    HashSet<string> _concurrentOptInCards = [];
+    /// <summary>Explicit Concurrent selections for newly supported boards.</summary>
+    [JsonPropertyName("concurrentOptInCards")]
+    public HashSet<string> ConcurrentOptInCards
+    {
+        get => _concurrentOptInCards;
+        set => _concurrentOptInCards = value ?? [];
+    }
+
+    public bool ConcurrentAllowed(string instanceId) =>
+        CardCatalog.ConcurrentOptInKey(instanceId) is not { } key || ConcurrentOptInCards.Contains(key);
+
+    public bool ApplyCardModeDefault(string instanceId)
+    {
+        if (Mode != NetMode.Concurrent || ConcurrentAllowed(instanceId)) return false;
+        Mode = NetMode.OnDemand;
+        return true;
+    }
+
+    public bool RecordModeChoice(string instanceId, NetMode mode)
+    {
+        if (CardCatalog.ConcurrentOptInKey(instanceId) is not { } key) return false;
+        return mode == NetMode.Concurrent ? ConcurrentOptInCards.Add(key) : ConcurrentOptInCards.Remove(key);
+    }
     /// <summary>Tray Quit leaves the adapter with Windows until the desktop app reopens.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool PausedAfterQuit { get; set; }

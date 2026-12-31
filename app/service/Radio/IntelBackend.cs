@@ -52,8 +52,10 @@ public sealed class IwxChip : IChipModule
         var options = RadioOptions.None;
         if (caps.SupportsConcurrentWifi)
             options |= RadioOptions.FastUnlock | RadioOptions.CoexPlan | RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6;
-        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && !CardCatalog.IsBe200(profile) &&
-            !CardCatalog.IsBe201(profile))
+        // Panther Lake Sc/GF AX211 (8086:E440 / 00948086) receives 0 unicast RX data
+        // when HE80 / 8 KiB DMA buffers are enabled (#831).
+        if (caps.SupportsAggregate && !CardCatalog.IsBe211(profile) && profile != CardCatalog.Ax211Sc &&
+            !CardCatalog.IsBe200(profile) && !CardCatalog.IsBe201(profile))
             options |= RadioOptions.HighThroughput;
         return options;
     }

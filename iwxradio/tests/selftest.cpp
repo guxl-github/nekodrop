@@ -22,6 +22,7 @@
 #include "awdl_policy.h"
 #include "coex_plan.h"
 #include "sta_yield.h"
+#include "ma_yield_test.h"
 #include "../src/iwx_input.h"
 #include "crypto.h"
 #include "rx_reorder.h"
@@ -1135,6 +1136,22 @@ int main(int argc, char **argv) {
       CHECK(!y.paused, "station stays on the air for AWDL discovery's trickle (3 frames/s)");
       for (int i = 0; i < 10 && !y.paused; i++, t += 100000) a = y.tick(t, n += 5, true);
       CHECK(y.paused && a == Action::Pause && y.why == sta_yield::Why::Busy, "an AWDL transfer pauses the station");
+      {
+        CHECK(ma_yield::enabled(true, true, false) && !ma_yield::enabled(true, false, false),
+              "Ma guard follows automatic STA yield");
+        CHECK(ma_yield::host_only(1, 0, false, 0, 1) && !ma_yield::host_only(1, 0, false, 0, 0) &&
+                  !ma_yield::host_only(29, 30, true, 49, 0) && !ma_yield::host_only(31, 0, true, 49, 0) &&
+                  ma_yield::host_only(30, 30, true, 0, 1) && ma_yield::bounded_turn(1, 0, false, 0, 0),
+              "Ma respects PM=1 ordering, the deadline, and both STA rings");
+        CHECK(MaYieldTest{}.run(1000, 0, true, false), "busy Ma grants an AWDL turn and preserves queued STA frames");
+        CHECK(MaYieldTest{}.run(110, 0, true, false), "Ma sends final PM=1 and pauses once STA drains mid-turn");
+        CHECK(MaYieldTest{}.run(0, 29, true, false), "Ma waits for late PM=0 aggregates before sending final PM=1");
+        CHECK(MaYieldTest{}.run(0, 0, true, false), "idle Ma keeps the 30 ms firmware pause deadline");
+        CHECK(MaYieldTest{}.run(0, 0, true, false, 3), "Ma retries rejected PM=1 enqueue before firmware pause");
+        CHECK(MaYieldTest{}.run(0, 0, true, false, 1000), "persistently rejected PM=1 safely ends without pausing");
+        CHECK(MaYieldTest{}.run(1000, 0, true, true), "forced hold bypasses Ma drain policy");
+        CHECK(MaYieldTest{}.run(1000, 0, false, false), "other cards keep their firmware pause deadline");
+      }
       sta_yield::Controller z = y;
       CHECK(z.tick(t, n + 50, false) == Action::Resume, "station down or on AWDL's channel ends the pause");
       for (int i = 0; i < 5; i++, t += 100000) a = y.tick(t, n += 5, true);

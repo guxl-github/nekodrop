@@ -1364,8 +1364,6 @@ async fn run_send(
     watches: Arc<Mutex<HashMap<String, Arc<SendWatch>>>>,
 ) {
     looking.lock().await.keep_alive(&peer_key, Duration::from_secs(15));
-    watch.stage(crate::control::Phase::Connect);
-    watch.state("asking", None, None, None);
     let mut sent_ok = false;
 
     let sender_name = settings.lock().unwrap_or_else(|e| e.into_inner()).name.clone();
@@ -1408,7 +1406,7 @@ async fn run_send(
                 pulsed
             };
             log::info!("local AWDL address rotated during connect; retrying ({rotation_retries}/3, pulsed={pulsed})");
-            watch.reached.store(false, Ordering::Release);
+            watch.connecting();
             wait_or_cancel(&watch, if pulsed { REPULSE_PROBE_WAIT } else { ROTATION_RETRY }).await;
             if watch.cancelled.load(Ordering::Acquire) {
                 watch.state("cancelled", None, None, None);
@@ -1425,6 +1423,10 @@ async fn run_send(
                 let done = (outcome == Outcome::Sent).then_some(watch.total());
                 watch.state(outcome.as_str(), done, None, None);
                 sent_ok = outcome == Outcome::Sent;
+                break;
+            }
+            Err(DeliverError::UnconfirmedResponse(status)) => {
+                watch.unconfirmed_response(status);
                 break;
             }
             Err(DeliverError::Unconfirmed(detail)) => {
@@ -1465,7 +1467,7 @@ async fn run_send(
                         "receiver closed connection before /Ask response ({detail}); retrying ({ask_drops}/3, pulsed={pulsed}, wait={} ms)",
                         wait.as_millis()
                     );
-                    watch.reached.store(false, Ordering::Release);
+                    watch.connecting();
                     wait_or_cancel(&watch, wait).await;
                     if watch.cancelled.load(Ordering::Acquire) {
                         watch.state("cancelled", None, None, None);

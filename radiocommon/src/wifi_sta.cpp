@@ -354,7 +354,7 @@ void WifiStation::stop() {
   if (_state == State::Idle) return;
   _tap.set_connected(false);
   _dev.sta_leave();
-  _yield = _yield_paused = false;
+  _yield = _yield_paused = _yield_pm_sent = false;
   _yield_at = 0;
   _state = State::Idle;
 }
@@ -396,7 +396,7 @@ void WifiStation::reset_join_state() {
   _sae_sc = 0;
   _sae_tokens = 0;
   _igtk_valid = _igtk_in_fw_valid = false;
-  _yield = _yield_paused = false; /* sta_leave() ended any pause */
+  _yield = _yield_paused = _yield_pm_sent = false; /* sta_leave() ended any pause */
   _yield_at = 0;
   _dhcp_bcast.reset(_cfg.open);
 }
@@ -1721,26 +1721,32 @@ bool WifiStation::send_data(const uint8_t *da, uint16_t ethertype, const uint8_t
   return true;
 }
 
-void WifiStation::send_null(bool power_save) {
+bool WifiStation::send_null(bool power_save) {
   std::vector<uint8_t> f(24, 0);
   f[0] = 0x48;                                                     /* null data */
   f[1] = static_cast<uint8_t>(0x01 | (power_save ? 0x10 : 0)); /* ToDS, PM */
   std::memcpy(&f[4], _cfg.bssid, 6);
   std::memcpy(&f[10], _addr.data(), 6);
   std::memcpy(&f[16], _cfg.bssid, 6);
-  _dev.sta_transmit(f.data(), f.size(), mgmt_rate(), false);
+  return _dev.sta_transmit(f.data(), f.size(), mgmt_rate(), false) >= 0;
 }
 
-bool WifiStation::set_yield(bool on) {
+bool WifiStation::set_yield(bool on, bool defer_pm) {
   if (on == _yield) return true;
   if (on) {
     if (_state != State::Running || _yield_unsupported) return false;
-    send_null(true);
     _yield = true;
-    _yield_at = _now + 30000; /* the null frame's turn on the air */
+    _yield_pm_sent = false;
+    _yield_at = 0;
+    if (!defer_pm && send_null(true)) {
+      _yield_pm_sent = true;
+      _yield_at = _now + 30000; /* the null frame's turn on the air */
+    }
     return true;
   }
+  const bool had_pm = _yield_pm_sent || _yield_paused;
   _yield = false;
+  _yield_pm_sent = false;
   _yield_at = 0;
   if (_yield_paused) {
     _yield_paused = false;
@@ -1750,7 +1756,7 @@ bool WifiStation::set_yield(bool on) {
     }
   }
   if (_state == State::Running) {
-    send_null(false);
+    if (had_pm) send_null(false);
     flush_tx();
   }
   return true;
@@ -2137,14 +2143,24 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
      * the one in use, which stays installed until message 4 has left
      * (Codex review #2: installing only in the Handshake state left the
      * firmware on the old key while the AP moved to the new one). */
+    /* IEEE 802.11-2020 12.7.6.2 / wpa_supplicant: if the AP retransmits 1/4
+     * with the same ANonce (higher replay counter) before 3/4 completes — e.g.
+     * during MCC channel-switch or concurrent AWDL vdev setup — reuse our
+     * existing SNonce and derived PTK so an in-flight 3/4 answering our first
+     * 2/4 still passes MIC verification. */
+    const bool same_m1_session =
+        _ptk_ready && !_ptk_installed && (_rekey == _keys_installed) &&
+        std::memcmp(_anonce, body + 17, 32) == 0;
     _rekey = _keys_installed;
     _rekey_since = _now;
     _install_at = 0;
     _ptk_installed = _m4_unsent = false;
-    std::memcpy(_anonce, body + 17, 32);
-    if (!crypto::random_bytes(_snonce, 32)) return fail("EAPOL nonce generation failed");
-    if (!derive_ptk(_anonce, _rekey ? _tptk : _ptk)) return;
-    _ptk_ready = true;
+    if (!same_m1_session) {
+      std::memcpy(_anonce, body + 17, 32);
+      if (!crypto::random_bytes(_snonce, 32)) return fail("EAPOL nonce generation failed");
+      if (!derive_ptk(_anonce, _rekey ? _tptk : _ptk)) return;
+      _ptk_ready = true;
+    }
     std::memcpy(_replay, replay, 8);
     _replay_valid = true;
     auto ies = _rsn_ie;
@@ -2292,7 +2308,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
 
 /* --------------------------------------------------------------- timers */
 
-void WifiStation::tick(uint64_t now_us) {
+void WifiStation::tick(uint64_t now_us, bool host_only) {
   _now = now_us;
   /* First tick after start() before _now was populated: anchor _state_since so
    * Listening genuinely waits for a beacon instead of timing out immediately. */
@@ -2322,15 +2338,23 @@ void WifiStation::tick(uint64_t now_us) {
       }
     }
   }
-  if (_yield && !_yield_paused && _yield_at && now_us >= _yield_at) {
-    _yield_at = 0;
-    if (_state == State::Running && _dev.sta_pause(true)) {
-      _yield_paused = true;
-    } else {
-      _yield = false;
-      _yield_unsupported = true;
-      _log("station: the link cannot be paused here; AWDL keeps sharing the radio with it");
-      if (_state == State::Running) send_null(false);
+  if (!host_only && _yield && !_yield_paused) {
+    if (!_yield_pm_sent) {
+      if (_state == State::Running && send_null(true)) {
+        _yield_pm_sent = true;
+        _yield_at = now_us + 30000; /* the null frame's turn on the air */
+      }
+    } else if (_yield_at && now_us >= _yield_at) {
+      _yield_at = 0;
+      if (_state == State::Running && _dev.sta_pause(true)) {
+        _yield_paused = true;
+      } else {
+        _yield = false;
+        _yield_pm_sent = false;
+        _yield_unsupported = true;
+        _log("station: the link cannot be paused here; AWDL keeps sharing the radio with it");
+        if (_state == State::Running) send_null(false);
+      }
     }
   }
   /* Keys go in once message 4 has left, for the first handshake and for a

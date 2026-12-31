@@ -79,11 +79,17 @@ pub struct WindowsHardwareBackend {
     scanning: Arc<AtomicBool>,
     awdl_gen: Arc<AtomicU64>,
     initialized: AtomicBool,
+    suspend_retained: AtomicBool,
 }
 fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Handle::current().block_on(f)
 }
 impl WindowsHardwareBackend {
+    fn radio_stopped(children: &Children) -> bool {
+        children.radio.as_ref().is_none_or(|radio| {
+            matches!(block(radio.try_exit_status()), Ok(Some(_)))
+        })
+    }
     pub fn new(data: PathBuf, plugins: Vec<AdapterProfile>) -> Self {
         let (sender, receiver) = mpsc::sync_channel(4096);
         Self {
@@ -101,6 +107,7 @@ impl WindowsHardwareBackend {
             scanning: Default::default(),
             awdl_gen: Default::default(),
             initialized: AtomicBool::new(false),
+            suspend_retained: AtomicBool::new(false),
         }
     }
     fn spawn(
@@ -443,7 +450,11 @@ impl HardwareBackend for WindowsHardwareBackend {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.root.join("radio").join(l.exe_name));
         self.scanning.store(false, Ordering::Release);
-        self.children.lock().unwrap_or_else(|e| e.into_inner()).radio = Some(self.spawn(&exe, l.args, g, true)?);
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        if self.suspend_retained.load(Ordering::Acquire) {
+            return Err("radio start was cancelled for suspend".into());
+        }
+        children.radio = Some(self.spawn(&exe, l.args, g, true)?);
         Ok(())
     }
     fn ensure_firmware(&self, c: &CardInfo) -> Result<()> {
@@ -556,6 +567,13 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn stop(&self, t: ChipTraits, only: bool) -> bool {
         self.awdl_gen.fetch_add(1, Ordering::AcqRel);
         let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        if self.suspend_retained.load(Ordering::Acquire) {
+            // Retention protects a live DMA allocation. A dead or absent process
+            // cannot be killed; ordinary stop still reports a failed exit and
+            // drains its diagnostics without clearing the card recovery hold.
+            if !Self::radio_stopped(&children) { return false; }
+            self.suspend_retained.store(false, Ordering::Release);
+        }
         let awdl = children.awdl.take();
         let radio = if only { None } else { children.radio.take() };
         drop(children);
@@ -586,7 +604,49 @@ impl HardwareBackend for WindowsHardwareBackend {
         }
         ok
     }
+    fn suspend(&self, _: ChipTraits, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut children = match self.children.try_lock() {
+            Ok(children) => children,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.retain_radio();
+                return false;
+            }
+        };
+        if self.suspend_retained.load(Ordering::Acquire) && !Self::radio_stopped(&children) {
+            return false;
+        }
+        self.suspend_retained.store(true, Ordering::Release);
+        let clean = children.radio.as_ref().is_none_or(|radio| {
+            block(radio.suspend(deadline.saturating_duration_since(Instant::now())))
+        });
+        if clean {
+            self.suspend_retained.store(false, Ordering::Release);
+            children.radio.take();
+            self.awdl_gen.fetch_add(1, Ordering::AcqRel);
+            if let Some(awdl) = children.awdl.as_ref() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let stopped = block(async {
+                    tokio::time::timeout(remaining,
+                        awdl.stop_gracefully(runner::RadioStop::Kill, Duration::ZERO)).await
+                }).is_ok();
+                // DMA is already clean. Keep an unfinished pipe client for the
+                // serialized resume/stop rather than exceeding the callback budget.
+                if stopped { children.awdl.take(); }
+            }
+            self.cleanup();
+        }
+        else if Self::radio_stopped(&children) {
+            self.suspend_retained.store(false, Ordering::Release);
+        }
+        clean
+    }
+    fn retain_radio(&self) {
+        self.suspend_retained.store(true, Ordering::Release);
+    }
     fn command(&self, line: &str) {
+        if self.suspend_retained.load(Ordering::Acquire) { return; }
         if let Some(r) = &self.children.lock().unwrap_or_else(|e| e.into_inner()).radio {
             let _ = block(async {
                 tokio::time::timeout(Duration::from_secs(2), r.send_stdin_line(line)).await
@@ -599,6 +659,13 @@ impl HardwareBackend for WindowsHardwareBackend {
         child
             .as_ref()
             .is_some_and(|p| matches!(block(p.try_exit_status()), Ok(None)))
+    }
+    fn radio_present(&self) -> Option<bool> {
+        match self.children.try_lock() {
+            Ok(children) => Some(children.radio.is_some()),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner().radio.is_some()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
     fn output(&self) -> Vec<Output> {
         self.receiver
@@ -613,6 +680,87 @@ impl HardwareBackend for WindowsHardwareBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn absent_radio_releases_retention_before_a_new_suspend_cycle() {
+        tokio::task::spawn_blocking(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let backend = WindowsHardwareBackend::new(dir.path().to_owned(), Vec::new());
+            let traits = chip_traits(crate::card_catalog::ChipKind::Mt792x);
+            backend.retain_radio();
+            assert!(backend.stop(traits, false));
+            assert!(!backend.suspend_retained.load(Ordering::Acquire));
+            backend.retain_radio();
+            assert!(backend.suspend(traits, SUSPEND_BUDGET));
+            assert!(!backend.suspend_retained.load(Ordering::Acquire));
+            let script = dir.path().join("clean-radio.cmd");
+            fs::write(&script, "@echo off\r\nset /p command=\r\nexit /b 0\r\n").unwrap();
+            let profile = builtin_profiles().into_iter()
+                .find(|p| p.chip == crate::card_catalog::ChipKind::Mt792x).unwrap();
+            let mut launch = radio_backends::build_radio_launch(&RadioStart::new(profile, 6));
+            launch.exe_path = Some(r"C:\Windows\System32\cmd.exe".into());
+            launch.args = vec!["/d".into(), "/c".into(), script.to_str().unwrap().into()];
+            backend.retain_radio();
+            assert!(backend.radio(launch.clone(), 1).is_err(), "suspend cancels a late process spawn");
+            assert!(backend.stop(traits, false));
+            backend.radio(launch, 1).unwrap();
+            assert!(backend.suspend(traits, SUSPEND_BUDGET));
+            assert!(backend.suspend(traits, SUSPEND_BUDGET));
+            assert!(!backend.suspend_retained.load(Ordering::Acquire));
+        }).await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_exit_releases_retention_but_keeps_its_fault_diagnostics() {
+        tokio::task::spawn_blocking(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let backend = WindowsHardwareBackend::new(dir.path().to_owned(), Vec::new());
+            let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+            let traits = chip_traits(crate::card_catalog::ChipKind::Mt792x);
+            for suspend in [false, true] {
+                let child = backend.spawn(cmd,
+                    vec!["/d".into(), "/c".into(), "echo shutdown: DMA stop could not be verified 1>&2 & exit /b 7".into()],
+                    7, true).unwrap();
+                assert!(!block(child.wait()).unwrap().success());
+                backend.children.lock().unwrap().radio = Some(child);
+                backend.retain_radio();
+                assert!(!if suspend { backend.suspend(traits, SUSPEND_BUDGET) } else { backend.stop(traits, false) });
+                assert!(!backend.suspend_retained.load(Ordering::Acquire));
+                assert!(backend.output().iter().any(|line| line.generation == 7
+                    && line.line.contains("DMA stop could not be verified")));
+                // A dead process cannot indefinitely veto future stop/return;
+                // the supervisor's separate persisted cleanup hold still applies.
+                assert_eq!(backend.stop(traits, false), !suspend);
+                assert!(backend.stop(traits, false));
+            }
+        }).await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_suspend_retains_radio_and_awdl_across_both_stop_paths() {
+        tokio::task::spawn_blocking(|| {
+            let backend = WindowsHardwareBackend::new(std::env::temp_dir(), Vec::new());
+            let ping = Path::new(r"C:\Windows\System32\PING.EXE");
+            {
+                let mut children = backend.children.lock().unwrap();
+                children.radio = Some(DaemonChild::spawn(ping, ["-n", "30", "127.0.0.1"], |_| {}).unwrap());
+                children.awdl = Some(DaemonChild::spawn(ping, ["-n", "30", "127.0.0.1"], |_| {}).unwrap());
+            }
+            let traits = chip_traits(crate::card_catalog::ChipKind::Mt792x);
+            assert!(!backend.suspend(traits, SUSPEND_BUDGET));
+            assert!(!backend.stop(traits, false));
+            assert!(!backend.stop(traits, true));
+            assert!(backend.alive(true) && backend.alive(false));
+            // Explicit teardown of our dummy children, never a real radio.
+            let mut children = backend.children.lock().unwrap();
+            for child in [children.radio.take(), children.awdl.take()].into_iter().flatten() {
+                let _ = block(child.stop_gracefully(runner::RadioStop::Kill, Duration::ZERO));
+            }
+        }).await.unwrap();
+    }
 
     fn probe_command(script: &str) -> std::process::Command {
         let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())

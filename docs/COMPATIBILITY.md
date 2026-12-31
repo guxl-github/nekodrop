@@ -41,6 +41,7 @@ nekodrop drives the Wi-Fi chip directly from user mode so Windows can speak Appl
 | Intel Wi-Fi 6E AX211 (Panther Lake CNVi) | `E440` (subsystem `0094`) | linux-firmware `sc-a0-gf-a0-100`, MLD | Concurrent & On-Demand | 🧪 Experimental |
 | Intel AC 9560 (`A370`) | `A370` | `iwmradio` | Concurrent (experimental) & On-Demand | Platinum · A370 only. On v3.7.3 at router channel 149, concurrent mode moved the same 1.28 GB file both ways (iPad→PC 34.8 MiB/s, PC→iPad 21.8 MiB/s) with Wi‑Fi connected throughout (12–13 ms ping); switching back restored Wi‑Fi in ~21 s with working Internet (90 s idle on-demand hand-back rejoined in ~15 s). v3.8.1 Preview adds cross-channel operation, tested both ways with a 628 MB file on Wi-Fi channel 40 and AirDrop channel 44. [#809](../../../pull/809) [#815](../../../pull/815) |
 | Intel AC 9260 (`2526`) | `2526` | `iwmradio` | On demand | 🧪 Experimental |
+| Intel AC 8265 (`24FD`) | `24FD` | `iwmradio` (8000 family, API 36) | On demand only | 🧪 Backend and firmware are wired, but no 8265 hardware bring-up, two-way AirDrop, or Wi-Fi hand-back has been verified; keep experimental until Stage 3 testing. |
 | 8th–9th gen Intel 9560 (`9DF0`) | `9DF0` | `iwm` legacy FH DMA | — | ❌ Not supported |
 
 ---
@@ -72,11 +73,20 @@ The USB path does not use the PCIe register proxy: `nekodrop-radio-rtl.exe --usb
 | Card / Family | USB ID | Modes | Status |
 |---|---|---|---|
 | **Realtek RTL8832CU / RTL8852CU** (C8852C die) | `2357:0150` (TP-Link RTL8832CU, `USB\VID_2357&PID_0150`) | On-Demand only (WinUSB, administrator, offline while active) | Gold · TP-Link, 200 MB both ways. [#531](../../../issues/531) |
+| **MSI GUAXE54** (RTL8852CU, C8852C) | `0DB0:991D` | On-Demand only (WinUSB) | Silver · Experimental. Pin channel 6 for two-way AirDrop. Discovery on 149 varied. See the [opt-in trial and field results](GUAXE54.md). [#840](../../../issues/840) |
 | **Realtek RTL8821CU** (Jaguar2 C8821C, 1T1R) | `0BDA:C820` (WLAN interface: `USB\VID_0BDA&PID_C820&MI_02`) | On-Demand only (WinUSB, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, one spatial stream) | Silver · MI_02 only. External BLE required; beware MI_00 Bluetooth conflict. [#525](../../../issues/525) [#599](../../../issues/599) |
 | **Realtek RTL8811CU** (Jaguar2 C8821C, 1T1R, single Wi-Fi interface) | `0BDA:C811` (`USB\VID_0BDA&PID_C811`) | On-Demand only (WinUSB, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, one spatial stream) | Silver · Wi-Fi only. Photos tested both ways; retest large files. [#614](../../../issues/614) |
 | **Realtek RTL8851BU** (C8851B, 1T1R) | `0BDA:B851` (WLAN interface: `USB\VID_0BDA&PID_B851&MI_02`) | On-Demand only (WinUSB, 80 MHz 1SS MCS4; no concurrent Wi-Fi) | Gold · Two-way 1 GB AirDrop measured (PC→iPhone 4.6 MiB/s, iPhone→PC 7.5 MiB/s) and built-in Bluetooth keeps working. On the v3.7.2 release, 3/3 idle hand-backs rejoined Wi-Fi in 16.2–22.2 s; not auto-rejoining when Windows was not on Wi-Fi is by design. Host-side tuning has no further gain. The old ~5 min WLAN wait was a test netsh query during hand-back (service finished in ~2 s; probe fixed); normal use is unaffected. [#775](../../../issues/775) [#779](../../../issues/779) |
 
 > **RTL8851BU (`0BDA:B851`) is built-in, On-Demand only, and rated Gold.** `MI_02` is driven over WinUSB while `MI_00` stays on Windows Bluetooth (install the official B851 Bluetooth driver, then reboot). Concurrent Wi-Fi is not supported; internet over another NIC works while AirDrop is on. See [RTL8851BU.md](RTL8851BU.md).
+
+---
+
+## AICSemi / UGREEN USB (`VID_A69C`) — `aicradio` (`nekodrop-radio-aic.exe`)
+
+| Card / Family | USB ID | Modes | Status |
+|---|---|---|---|
+| **UGREEN AIC8800DC** (Wi-Fi 6 2.4 GHz only, `chip_id=0x07`, `sub_id=1`) | `A69C:88DE` (`USB\VID_A69C&PID_88DE`) | On-Demand only (WinUSB, 2.4 GHz channel 6 / 20 MHz, single spatial stream) | 🧪 **Experimental (Stage 3)** — Two-way AirDrop with an iPhone verified on one PC (channel 6 / 20 MHz; receive ~0.1 MiB/s across 1–5/16 ch6 slots; send ~0.2 MB/s; automatic hand-back to `aicusbwifi`). Uses user-mode WinUSB ROM patch + DPD/RF bring-up, NXMAC `MAC_CNTRL_1 (0x4032004C)` hardware auto-ACK enablement, ADDBA decline, and AWDL window-aware retries. Large-file throughput tuning (Stage 4), Concurrent Wi-Fi (Stage 5), and sleep/wake hardening (Stage 6) are not implemented yet. |
 
 ---
 
@@ -87,7 +97,8 @@ The USB path does not use the PCIe register proxy: `nekodrop-radio-rtl.exe --usb
 | **MediaTek MT7902** | `7902` | Concurrent (5 GHz Wi-Fi only) & On-Demand | ⚠️ user-mode mt76/mt7921 port (`mtradio/`). Concurrent: the firmware has one channel, so the radio time-shares it between the router and AWDL (about 3/4 of the time on the router, less while AirDrop moves data; ~3.5 MB/s download and ~1.3 MB/s upload measured with firmware rate control and the router's A-MPDUs, host-side CCMP). AirDrop both ways verified on one card (ASUS desktop, `SUBSYS_60401A3B`, iPhone on 5 GHz ch 44): A-MPDU both ways, ~15 MB/s receive, ~5 MB/s send. On 2.4 GHz frames needing an ACK never complete, so it sends without ACK there. Needs linux-firmware's `WIFI_*_MT7902*` (the Windows driver's copy ignores UNI commands) |
 | **MediaTek MT7922 / RZ616** | \`7922\` \`0616\` | 5 GHz Concurrent / On-Demand | **Diamond** (\`mtkradio\`, \`nekodrop-radio-mtk.exe\`). 5 GHz Wi-Fi alongside AirDrop was verified on an RZ616, with AirDrop benchmarks of 47.8 MB/s sending and 41.5 MB/s sustained receiving ([#387](../../../pull/387), [MT7922.md](MT7922.md)). Needs linux-firmware \`WIFI_*_MT7922*\`. |
 | **MediaTek MT7920** | `7920` | 5 GHz Concurrent / On-Demand | Platinum · Two-way AirDrop tested on two Acer Nitro laptops, ANV15-52 ([#490](../../../pull/490)) and ANV15-41 ([#505](../../../pull/505)), both SUBSYS_64721A3B. The ANV15-41 also ran 5 GHz Wi-Fi alongside AirDrop: up to about 29 MB/s receiving and 7–15 MB/s sending. |
-| **MediaTek MT7921 / RZ608** | `7961` `0608` | On-Demand | Silver · 7961: 41 TX / 49 RX MB/s in #643. Concurrent #644 not merged. [#643](../../../pull/643) · [#644](../../../pull/644) |
+| **MediaTek MT7921** | `7961` · `SUBSYS_46801A3B&REV_00` | Concurrent (5 GHz Wi-Fi only) & On-Demand | Silver · Two-way iPhone transfer on AWDL 149 with Wi-Fi on 161. Resume and sustained load need testing. [#644](../../../pull/644) |
+| **MediaTek MT7921 / RZ608** | Other `7961` boards and `0608` | On-Demand | Silver · 7961 measured 41 TX / 49 RX MB/s in [#643](../../../pull/643). |
 | **MediaTek MT7925 / AMD RZ717** | `7925` `0717` | Concurrent (5 GHz Wi-Fi only) & On-Demand | ✅ **Built-in, tested on hardware** (`SUBSYS_60001A3B`, `mtradio/`, `nekodrop-radio-mt.exe --mt7925`). Connac3 WFDMA + sniffer/cut-through TX, VHT80 2SS TX A-MPDU, Wi-Fi 6 HE80 RX A-MSDU + MTU 1500, dual-channel 5 GHz AWDL slot-following, and 5 GHz Concurrent Wi-Fi verified with an iPad (~37.5 MB/s stream / 52.5 MB/s peak on same-channel 5 GHz, ~20.8 MB/s across `149 ↔ 48` dual-channel hops, ~27.5 MB/s receive). Needs linux-firmware's `WIFI_*_MT7925*` |
 | **MediaTek MT7927 / AMD RZ738** (Wi-Fi 7) | `7927` `6639` `0738` | On-Demand | 🧪 **Built-in, experimental** (`mtradio/`, `nekodrop-radio-mt.exe --mt7927`): the MT7925 path with the MT7927's CBInfra WFSYS reset, RX rings 4/6/7, prefetch and GLO_CFG setup, DBDC and band index 1 for 5 GHz (Linux mt76 `mt7925`, `8d3ae59288f1`). Two-way AirDrop with an iPhone verified on one card (`14C3:7927`, `SUBSYS_E0FE105B`, Windows 11 build 29716, channel 149/80 MHz; ~9 MB/s receive on an 11 MB photo), with clean hand-back to the MediaTek driver. Concurrent Wi-Fi is not enabled yet. Needs linux-firmware's `mediatek/mt7927/WIFI_*_MT6639*` |
 

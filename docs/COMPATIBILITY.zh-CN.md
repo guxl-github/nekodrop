@@ -40,6 +40,7 @@ nekodrop 在用户态直接驱动无线网卡芯片，使 Windows 原生运行�
 | Intel Wi-Fi 6E AX211（Panther Lake CNVi） | `E440`（子系统 `0094`） | linux-firmware `sc-a0-gf-a0-100`，MLD | 同时联网与按需 | 🧪 实验性 |
 | Intel AC 9560（`A370`） | `A370` | `iwmradio` | 同时联网（实验性）与按需 | Platinum · 仅 A370。v3.7.3 在路由器 149 信道并发模式下，同一 1.28 GB 文件双向实测通过（iPad→PC 34.8 MiB/s，PC→iPad 21.8 MiB/s），期间 Wi‑Fi 保持连接（ping 12–13 ms）；切回 Windows 后约 21 秒恢复 Wi‑Fi 并联网（按需模式空闲 90 秒交还约 15 秒重连）。v3.8.1 预览版新增跨信道并发，实测路由器 40、AirDrop 44，628 MB 文件双向传输通过。 [#809](../../../pull/809) [#815](../../../pull/815) |
 | Intel AC 9260（`2526`） | `2526` | `iwmradio` | 按需 | 🧪 实验性 |
+| Intel AC 8265（`24FD`） | `24FD` | `iwmradio`（8000 系列，API 36） | 仅按需 | 🧪 已接入后端和固件，但尚未在 8265 实机验证启动、双向 AirDrop 或 Wi‑Fi 归还；完成 Stage 3 测试前保持实验性。 |
 | 8–9 代 Intel 9560（`9DF0`） | `9DF0` | `iwm` 旧式 FH DMA | — | ❌ 暂不支持 |
 
 ---
@@ -71,11 +72,20 @@ USB 路径不经 PCIe 寄存器代理：`nekodrop-radio-rtl.exe --usb <vid>:<pid
 | 网卡 / 系列 | USB ID | 支持模式 | 状态 |
 |---|---|---|---|
 | **Realtek RTL8832CU / RTL8852CU**（C8852C die） | `2357:0150`（TP-Link RTL8832CU，`USB\VID_2357&PID_0150`） | 仅按需接管（WinUSB，需管理员，期间不上网） | 黄金 · TP-Link，200 MB 双向实测。 [#531](../../../issues/531) |
+| **MSI GUAXE54** (RTL8852CU, C8852C) | `0DB0:991D` | 仅按需接管（WinUSB） | 白银 · 实验性。固定信道 6 可双向传输。信道 149 发现不稳定，见[可选测试与实测结果](GUAXE54.md)。 [#840](../../../issues/840) |
 | **Realtek RTL8821CU**（Jaguar2 C8821C，1T1R） | `0BDA:C820`（无线功能接口：`USB\VID_0BDA&PID_C820&MI_02`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 白银 · 仅 MI_02；需要外置 BLE，注意 MI_00 蓝牙冲突。 [#525](../../../issues/525) [#599](../../../issues/599) |
 | **Realtek RTL8811CU**（Jaguar2 C8821C，1T1R，单 Wi-Fi 接口） | `0BDA:C811`（`USB\VID_0BDA&PID_C811`） | 仅按需接管（WinUSB，5 GHz 40 MHz HT MCS7/40 / 2.4 GHz 20 MHz，单空间流） | 白银 · 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](../../../issues/614) |
 | **Realtek RTL8851BU**（C8851B，1T1R） | `0BDA:B851`（无线功能接口：`USB\VID_0BDA&PID_B851&MI_02`） | 仅按需接管（WinUSB，80 MHz 1SS MCS4，不支持同卡并发 Wi-Fi） | 黄金 · 双向 1 GB AirDrop 实测（PC→iPhone 4.6 MiB/s，iPhone→PC 7.5 MiB/s），内置蓝牙照常可用；2026-12-27 在 v3.7.2 正式版上 3 次空闲归还均自动连回（16.2–22.2s），未连 Wi‑Fi 时不自动重连为设计。参数调优已无可测收益；旧记的约 5 分钟等待来自测试在 handback 窗口内调 netsh，service 约 2s 完成，测试已修且不影响正常使用。 [#775](../../../issues/775) [#779](../../../issues/779) |
 
 > **RTL8851BU（`0BDA:B851`）内置、仅按需接管，黄金级。** `MI_02` 由 WinUSB 接管，`MI_00` 保留给 Windows 蓝牙（先装官方 B851 蓝牙驱动再重启）。不支持同卡并发 Wi-Fi，其他网卡可以照常上网。详见 [RTL8851BU.md](RTL8851BU.md)。
+
+---
+
+## 爱科微 AICSemi / 绿联 UGREEN USB（`VID_A69C`）— `aicradio`（`nekodrop-radio-aic.exe`）
+
+| 网卡 / 系列 | USB ID | 支持模式 | 状态 |
+|---|---|---|---|
+| **UGREEN AIC8800DC**（Wi-Fi 6，仅 2.4 GHz，`chip_id=0x07`，`sub_id=1`） | `A69C:88DE`（`USB\VID_A69C&PID_88DE`） | 仅按需接管（WinUSB，2.4 GHz 信道 6 / 20 MHz，单空间流） | 🧪 **实验性（Stage 3）** — 已在一台电脑上实测与 iPhone 双向 AirDrop（信道 6 / 20 MHz；接收约 0.1 MiB/s，受 iPhone 仅在 6 信道分配 1–5/16 时隙限制；发送约 0.2 MB/s；空闲后自动归还 `aicusbwifi`）。用户态 WinUSB 完成 ROM 补丁与 DPD/RF 初始化、NXMAC `MAC_CNTRL_1 (0x4032004C)` 硬件自动回 ACK 启用、ADDBA 拒绝与 AWDL 窗口感知重传。大文件吞吐调优（Stage 4）、并发 Wi-Fi（Stage 5）与休眠唤醒加固（Stage 6）尚未实现。 |
 
 ---
 
@@ -86,7 +96,8 @@ USB 路径不经 PCIe 寄存器代理：`nekodrop-radio-rtl.exe --usb <vid>:<pid
 | **MediaTek MT7902** | `7902` | 同时连 Wi-Fi（仅 5 GHz）与按需接管 | ⚠️ 用户态 mt76/mt7921 移植（`mtradio/`）。一张卡上双向 AirDrop 实测可用（华硕台式机，`SUBSYS_60401A3B`）：双向 A-MPDU，接收约 15 MB/s，发送约 5 MB/s。同时连 Wi-Fi：固件同一时间只有一个信道，radio 在路由器和 AWDL 之间分时切换（约 3/4 时间在路由器上，AirDrop 传数据时减少；固件选速率并接收路由器的 A-MPDU，实测下载约 3.5 MB/s、上传约 1.3 MB/s，CCMP 在主机侧完成）。2.4 GHz 上需要 ACK 的帧发不出去，因此 Wi-Fi 只连 5 GHz。需要 linux-firmware 的 `WIFI_*_MT7902*`（Windows 驱动自带的那份不认 UNI 命令） |
 | **MediaTek MT7922 / RZ616** | \`7922\` \`0616\` | 5 GHz 同时连 Wi-Fi / 按需 | **Diamond（钻石）**（\`mtkradio\`，\`nekodrop-radio-mtk.exe\`）。RZ616 已实测 5 GHz 并发，AirDrop 发给 iPhone 47.8 MB/s、从 iPhone 接收稳定 41.5 MB/s（[#387](../../../pull/387)，[MT7922.md](MT7922.md)）。需要 linux-firmware 的 \`WIFI_*_MT7922*\`。 |
 | **MediaTek MT7920** | `7920` | 5 GHz 同时连 Wi-Fi / 按需 | 铂金 · 两台 Acer Nitro（ANV15-52，[#490](../../../pull/490)；ANV15-41，[#505](../../../pull/505)；均为 SUBSYS_64721A3B）完成双向传输。ANV15-41 还实测了 5 GHz 同时上网：接收最高约 29 MB/s，发送 7–15 MB/s |
-| **MediaTek MT7921 / RZ608** | `7961` `0608` | 按需接管 | 白银 · 7961 实测发 41 / 收 49 MB/s；并发见 #644，尚未合入。 [#643](../../../pull/643) · [#644](../../../pull/644) |
+| **MediaTek MT7921** | `7961` · `SUBSYS_46801A3B&REV_00` | 同时连 Wi-Fi（仅 5 GHz）与按需接管 | 白银 · 路由器 161、AirDrop 149 实测与 iPhone 双向收发。睡眠恢复和长时间负载待验证。[#644](../../../pull/644) |
+| **MediaTek MT7921 / RZ608** | 其他 `7961` 板型及 `0608` | 按需接管 | 白银 · 7961 实测发 41 / 收 49 MB/s。[#643](../../../pull/643) |
 | **MediaTek MT7925 / AMD RZ717** | `7925` `0717` | 同时连 Wi-Fi（仅 5 GHz）与按需接管 | ✅ **已内置，真机实测可用**（`SUBSYS_60001A3B`，`mtradio/`，`nekodrop-radio-mt.exe --mt7925`）。已在 iPad 上实测双向 AirDrop 与 5 GHz 同时连 Wi-Fi：支持 VHT80 2SS 发送聚合、高吞吐模式（Wi-Fi 6 HE80 接收 + RX A-MSDU + MTU 1500）及跨 5 GHz 双信道时槽跟随（同信道 500 MiB 实测均速约 **37.5 MB/s**、峰值 **52.5 MB/s**，异频 `149 ↔ 48` 约 **20.8 MB/s**，接收约 **27.5 MB/s**）。需要 linux-firmware 的 `WIFI_*_MT7925*` |
 | **MediaTek MT7927 / AMD RZ738**（Wi-Fi 7） | `7927` `6639` `0738` | 按需接管 | 🧪 **已内置，实验性**（`mtradio/`，`nekodrop-radio-mt.exe --mt7927`）：沿用 MT7925 路径，加上 MT7927 的 CBInfra WFSYS 复位、RX 4/6/7 环、预取与 GLO_CFG 设置、DBDC 及 5 GHz 使用 band 1（来自 Linux mt76 `mt7925`，`8d3ae59288f1`）。已在一张卡上（`14C3:7927`，`SUBSYS_E0FE105B`，Windows 11 build 29716，信道 149/80 MHz）实测与 iPhone 双向 AirDrop（接收 11 MB 照片约 9 MB/s），并能干净地还给 MediaTek 驱动。暂不支持同时连 Wi-Fi。需要 linux-firmware 的 `mediatek/mt7927/WIFI_*_MT6639*` |
 

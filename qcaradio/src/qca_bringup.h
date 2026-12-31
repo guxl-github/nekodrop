@@ -70,6 +70,7 @@ struct BringupConfig {
   uint16_t subdev = 0xE0F7u;
   uint32_t timeout_ms = 10000u;
   AlignPolicy mem_align = AlignPolicy::Align64K;
+  bool mem_align_explicit = false;
   uint64_t coherent_limit = 1ULL << 32;
   bool allow_delayed_retry = true;
   bool skip_caldb = false;

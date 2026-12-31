@@ -130,6 +130,12 @@ pub fn parse_radio_line(raw_line: &str) -> Vec<RadioControlEvent> {
     events
 }
 
+// A radio reports the actual channel, including non-social channels. Use the
+// NPP-Radio manifest range here and leave peer selection to the supervisor.
+fn radio_channel(n: i64) -> Option<i32> {
+    i32::try_from(n).ok().filter(|ch| (1..=233).contains(ch))
+}
+
 fn try_parse_json_event(text: &str, events: &mut Vec<RadioControlEvent>) -> bool {
     let Ok(val) = serde_json::from_str::<Value>(text) else {
         return false;
@@ -141,14 +147,13 @@ fn try_parse_json_event(text: &str, events: &mut Vec<RadioControlEvent>) -> bool
         return false;
     };
 
-    let int_opt = |k: &str| obj.get(k).and_then(Value::as_i64).map(|n| n as i32);
     let i64_opt = |k: &str| obj.get(k).and_then(Value::as_i64);
     let bool_opt = |k: &str| obj.get(k).and_then(Value::as_bool);
 
     match kind {
         "ready" => {
             events.push(RadioControlEvent::Ready {
-                channel: int_opt("channel"),
+                channel: i64_opt("channel").and_then(radio_channel),
             });
             if let Some(mac) = normalize_hex_mac(obj.get("mac").and_then(Value::as_str)) {
                 events.push(RadioControlEvent::FactoryMac { mac });
@@ -156,7 +161,7 @@ fn try_parse_json_event(text: &str, events: &mut Vec<RadioControlEvent>) -> bool
             true
         }
         "channel" => {
-            if let Some(ch) = int_opt("channel") {
+            if let Some(ch) = i64_opt("channel").and_then(radio_channel) {
                 events.push(RadioControlEvent::Channel { channel: ch });
             }
             true
@@ -233,6 +238,21 @@ fn tx_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^tx: (\d+) submitted, (\d+) done, (\d+) failed").unwrap())
 }
 
+// MediaTek and rtw89 append AWDL completions to the RX report. Ignore
+// attempts (sent/tx) and leave tx_submitted unset for the stall detector.
+fn awdl_tx_done(text: &str) -> Option<i64> {
+    if let Some((_, tx)) = text.split_once("; tx: ") {
+        let acked = tx
+            .split_once(" acked, ")
+            .map(|(count, _)| count)
+            .or_else(|| tx.strip_suffix(" acked"))?;
+        return acked.rsplit(" sent, ").next()?.parse().ok();
+    }
+    let (_, tx) = text.split_once("(tx ")?;
+    let (_, ok) = tx.split_once(" CH0 data], ok ")?;
+    ok.split_whitespace().next()?.parse().ok()
+}
+
 pub(crate) const FRAGMENTED_DMA: &str =
     "DMA memory is fragmented. Restart Windows and try again.";
 
@@ -286,9 +306,22 @@ fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
         let ch = rest
             .split_whitespace()
             .next()
-            .and_then(|s| s.trim_end_matches(&[',', ';', '.'][..]).parse::<i32>().ok());
+            .and_then(|s| s.trim_end_matches(&[',', ';', '.'][..]).parse().ok())
+            .and_then(radio_channel);
         events.push(RadioControlEvent::Ready { channel: ch });
         return;
+    }
+
+    // MediaTek reports an in-process AWDL retune as "channel <old> -> <new>".
+    if let Some((from, to)) = text
+        .strip_prefix("channel ")
+        .and_then(|s| s.split_once(" -> "))
+    {
+        let channel = to.parse().ok().and_then(radio_channel);
+        if let (Ok(_), Some(channel)) = (from.parse::<u8>(), channel) {
+            events.push(RadioControlEvent::Channel { channel });
+            return;
+        }
     }
 
     if let Some(detail) = text.strip_prefix("bring-up failed: ") {
@@ -345,6 +378,26 @@ fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
         return;
     }
 
+    // iwmradio mixes AWDL and station statistics. Match the standalone
+    // ack= field and ignore agg_ack= and st_txok=.
+    if let Some(rest) = text.strip_prefix("stats ch=") {
+        let count = |key: &str| {
+            rest.split_whitespace()
+                .find_map(|field| field.strip_prefix(key)?.parse::<i64>().ok())
+        };
+        if let Some(awdl) = count("awdl=") {
+            events.push(RadioControlEvent::Stats {
+                rx_frames: None,
+                rx_to_us: None,
+                rx_awdl: Some(awdl),
+                tx_submitted: None,
+                tx_done: count("ack="),
+                tx_failed: None,
+            });
+        }
+        return;
+    }
+
     if let Some(rest) = text.strip_prefix("rx: ") {
         let parts: Vec<&str> = rest.split_whitespace().collect();
         let rx_frames = if parts.len() >= 2 && parts[1].trim_end_matches(',') == "frames" {
@@ -352,11 +405,18 @@ fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
         } else {
             None
         };
-        let rx_to_us = parts
-            .iter()
-            .position(|&p| p == "addressed")
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| parts[i].parse::<i64>().ok());
+        // Prefer rtw89's AWDL-specific diagnostic over its all-BSSID total.
+        let rx_to_us = if let Some((_, data)) = rest.split_once(" AWDL data [") {
+            data.split_once(" group, ")
+                .and_then(|(_, counts)| counts.split_once(" to us, "))
+                .and_then(|(n, _)| n.parse().ok())
+        } else {
+            parts
+                .iter()
+                .position(|&p| p == "addressed")
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| parts[i].parse::<i64>().ok())
+        };
         let rx_awdl = parse_awdl_count(text);
         if rx_frames.is_some() || rx_to_us.is_some() || rx_awdl.is_some() {
             events.push(RadioControlEvent::Stats {
@@ -364,7 +424,7 @@ fn parse_legacy_line(text: &str, events: &mut Vec<RadioControlEvent>) {
                 rx_to_us,
                 rx_awdl,
                 tx_submitted: None,
-                tx_done: None,
+                tx_done: rx_awdl.and_then(|_| awdl_tx_done(text)),
                 tx_failed: None,
             });
         }
@@ -456,6 +516,90 @@ mod tests {
                 tx_failed: Some(5),
             }]
         );
+    }
+
+    #[test]
+    fn reported_channels_follow_radio_capabilities_without_integer_wraparound() {
+        for (ch, expected) in [
+            (1, Some(1)),
+            (36, Some(36)),
+            (233, Some(233)),
+            (-1, None),
+            (0, None),
+            (234, None),
+            (4_294_967_340_i64, None), // would wrap to 44
+        ] {
+            for line in [
+                format!(r#"{{"event":"channel","channel":{ch}}}"#),
+                format!("channel 44 -> {ch}"),
+            ] {
+                let events = parse_radio_line(&line);
+                match expected {
+                    Some(channel) => assert_eq!(events, [RadioControlEvent::Channel { channel }]),
+                    None => assert!(events.is_empty(), "{line}"),
+                }
+            }
+            for line in [
+                format!(r#"{{"event":"ready","channel":{ch}}}"#),
+                format!("ready on channel {ch}, waiting for a client"),
+            ] {
+                assert_eq!(
+                    parse_radio_line(&line),
+                    [RadioControlEvent::Ready { channel: expected }]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parses_only_successful_awdl_completions_from_combined_reports() {
+        for (line, expected) in [
+            (
+                "08:14:33.100 mtkradio: rx: 25 frames, 3 awdl, 2 addressed to us, 1 our own echoes, \
+                 ba=0/0/0/0; tx: 4 acked, 5 failed",
+                Some(4),
+            ),
+            (
+                "[+005.024s] radio: rx: 25 frames, 3 awdl, 2 addressed to us (0% repeats); \
+                 tx: 9 sent, 0 acked, 9 failed, 1 refused",
+                Some(0),
+            ),
+            (
+                "radio: rx: 25 frames (1 self, 3 AWDL action, 12 data, 7 AWDL data [1 group, \
+                 2 to us, 0 AWDL hardware A1 matches]), 2 addressed to us (0 hardware A1 matches) \
+                 (tx 9 [8 CH0 data], ok 6 [2 ACK requested, 4 no ACK], retry_fail 3, drop 0)",
+                Some(6),
+            ),
+            (
+                "radio: stats ch=44 rx=25 awdl=3 fwd=2 tx=9 ack=7 fail=2 agg_ack=8 st_txok=99",
+                Some(7),
+            ),
+            (
+                "stats ch=149 rx=25 awdl=3 fwd=2 tx=9 fail=9 agg_ack=8 st_txok=99",
+                None,
+            ),
+            (
+                "rx: 25 frames, 3 awdl, 2 addressed to us; tx: 9 sent, 9 failed",
+                None,
+            ),
+            ("rx: 25 frames, 3 awdl; tx: 4 acked", Some(4)),
+            ("rx: 25 frames, 3 awdl; tx: 9 sent, 0 acked", Some(0)),
+            ("rx: 25 frames, 3 awdl; tx: 9 sent, 4 acked_late", None),
+        ] {
+            let events = parse_radio_line(line);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [RadioControlEvent::Stats {
+                        rx_awdl: Some(3),
+                        tx_submitted: None,
+                        tx_done,
+                        ..
+                    }] if *tx_done == expected
+                ),
+                "{line}: {events:?}"
+            );
+        }
     }
 
     #[test]

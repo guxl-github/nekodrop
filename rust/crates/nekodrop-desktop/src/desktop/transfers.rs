@@ -150,8 +150,19 @@ struct RelayOrigin {
     cleanup: Option<relay_cleanup::Batch>,
 }
 
+// A transfer can outlive its discovery row. Keep its radio state on the job
+// so losing the peer cannot hide a transfer or leave an old /Ask protected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AirSend {
+    Connecting,
+    Offer,
+    Transferring,
+}
+
 struct Outgoing {
     device: String,
+    peer_name: String,
+    air: Option<AirSend>,
     relay_from: Option<RelayOrigin>,
     items: Vec<String>,
     progress: f64,
@@ -311,8 +322,7 @@ impl Transfers {
     // Match WPF SyncMtaRadioYield. Pending prompts do not own the radio.
     // Derive from all live jobs so one completion cannot unpause another send.
     pub fn radio_activity(&self) -> (bool, bool) {
-        let air = self.peers.iter().any(|p| p.protocol == "airdrop" && p.busy
-            && matches!(p.state.as_str(), "sending" | "finishing"))
+        let air = self.outgoing.values().any(|job| job.air == Some(AirSend::Transferring))
             || self.incoming.values().any(|r| r.protocol == "airdrop" && r.receiving);
         let mta = self.peers.iter().any(|p| worker(&p.protocol) == "mta" && p.busy)
             || self.incoming.values().any(|r| worker(&r.protocol) == "mta");
@@ -509,7 +519,14 @@ impl Transfers {
     }
     pub fn has_air_work(&self) -> bool {
         self.incoming.values().any(|r| r.protocol == "airdrop")
-            || self.peers.iter().any(|p| p.protocol == "airdrop" && p.busy)
+            || self.outgoing.values().any(|job| job.air.is_some())
+    }
+
+    // An outgoing job is already "asking" while queued or connecting.
+    // Only a live /Ask needs the same channel while waiting for a decision.
+    pub fn has_air_offer(&self) -> bool {
+        self.incoming.values().any(|r| r.protocol == "airdrop" && !r.receiving)
+            || self.outgoing.values().any(|job| job.air == Some(AirSend::Offer))
     }
 
     pub fn wake_empty_radar(&self, core: &CoreRuntime) {
@@ -695,8 +712,12 @@ impl Transfers {
         for id in ended { self.clear_request(&id); }
         // The supervisor reports failed outgoing jobs before "stopped".
         // Also discard orphaned jobs if we missed the terminal frame.
-        self.outgoing.retain(|_, job| !self.peers.iter().any(|p|
-            p.id == job.device && p.protocol == protocol));
+        self.outgoing.retain(|_, job| {
+            if protocol == "airdrop" {
+                return job.air.is_none();
+            }
+            job.air.is_some() || !self.peers.iter().any(|p| p.id == job.device && p.protocol == protocol)
+        });
         self.peers.retain(|p| p.protocol != protocol);
         self.prune_results();
     }
@@ -1180,14 +1201,34 @@ impl Transfers {
                 let Some(send) = self.outgoing.get_mut(id) else {
                     return Ok(false);
                 };
-                let Some(p) = self
+                if send.air.is_some() != (protocol == "airdrop") {
+                    return Ok(false);
+                }
+                let state = field(msg, "state");
+                let terminal = matches!(state, "done" | "sent" | "declined" | "failed" | "cancelled");
+                if let Some(phase) = &mut send.air {
+                    *phase = match state {
+                        "asking" if msg["phase"] == "ask" => AirSend::Offer,
+                        "sending" | "finishing" => AirSend::Transferring,
+                        _ => AirSend::Connecting,
+                    };
+                }
+                let peer = self
                     .peers
                     .iter_mut()
-                    .find(|p| p.id == send.device && worker(&p.protocol) == protocol)
-                else {
-                    return Ok(false);
+                    .find(|p| p.id == send.device && worker(&p.protocol) == protocol);
+                let listed = peer.is_some();
+                let mut detached;
+                let p = match peer {
+                    Some(p) => p,
+                    None if terminal && send.air.is_some() => {
+                        // Finish history without recreating a discovery target.
+                        // With no live row, keep any local relay copy.
+                        detached = PeerDevice::new(&send.device, &send.peer_name, protocol);
+                        &mut detached
+                    }
+                    None => return Ok(false),
                 };
-                let state = field(msg, "state");
                 if let Some(done) = msg["done"].as_u64().or_else(|| msg["sent"].as_u64()) {
                     if state == "sending" {
                         send.meter.update(done, Instant::now());
@@ -1199,10 +1240,7 @@ impl Transfers {
                     }
                 }
                 p.state = if state == "done" { "sent" } else { state }.into();
-                if matches!(
-                    p.state.as_str(),
-                    "sent" | "declined" | "failed" | "cancelled"
-                ) {
+                if terminal {
                     p.busy = false;
                     let mut send = self.outgoing.remove(id).expect("active transfer");
                     let count = send.items.len();
@@ -1226,9 +1264,9 @@ impl Transfers {
                         }
                     }
                     let mut batch = Vec::new();
+                    let mut outcome = None;
                     if !missed.is_empty() {
-                        self.outcomes
-                            .insert(p.id.clone(), L::f("send.partial", &[&ok.len(), &count]));
+                        outcome = Some(L::f("send.partial", &[&ok.len(), &count]));
                         p.state = "partial".into();
                         batch.extend(outgoing_records(&p.name, ok, "done", "", send.meter.done));
                         batch.extend(outgoing_records(
@@ -1241,10 +1279,7 @@ impl Transfers {
                     } else {
                         let reason = field(msg, "reason");
                         if p.state == "failed" {
-                            let key =
-                                nekodrop_core::media_and_folders::SendRules::failure_status_key(
-                                    reason,
-                                );
+                            let key = nekodrop_core::media_and_folders::SendRules::failure_status_key(reason);
                             let text = if key == "send.genericFailure" {
                                 if reason.is_empty() {
                                     L::t("send.failedTitle")
@@ -1254,7 +1289,7 @@ impl Transfers {
                             } else {
                                 L::t("send.failed") + &L::t(key)
                             };
-                            self.outcomes.insert(p.id.clone(), text);
+                            outcome = Some(text);
                         }
                         let status = if p.state == "sent" { "done" } else { &p.state };
                         batch.extend(outgoing_records(
@@ -1265,13 +1300,16 @@ impl Transfers {
                             send.meter.done,
                         ));
                     }
-                    let cleaned = !self.stale.contains_key(&p.id)
+                    if let Some(text) = outcome.as_ref().filter(|_| listed) {
+                        self.outcomes.insert(p.id.clone(), text.clone());
+                    }
+                    let cleaned = listed && !self.stale.contains_key(&p.id)
                         && send.relay_from.as_mut().and_then(|o| o.cleanup.take()).is_some_and(|files| {
                         core.settings().is_ok_and(|s| !s.mta_relay_keep_local
                             && files.finish(&s.effective_save_folder(), &p.state, protocol, msg))
                     });
                     // Match 3.2.0: completion is feedback, not a permanent device state.
-                    if matches!(p.state.as_str(), "sent" | "cancelled") {
+                    if listed && matches!(p.state.as_str(), "sent" | "cancelled") {
                         let ms = if p.state == "sent" { 3500 } else { 2200 };
                         self.reset_at.insert(p.id.clone(), Instant::now() + std::time::Duration::from_millis(ms));
                     }
@@ -1280,7 +1318,7 @@ impl Transfers {
                             if row.is_link() && count > 1 { L::f("send.summary", &[&row.name, &count, &(count - 1)]) }
                             else { row.name.clone() }
                         }).unwrap_or_default();
-                        let detail = || self.outcomes.get(&p.id).cloned().unwrap_or_default();
+                        let detail = || outcome.clone().unwrap_or_default();
                         match (send.relay_from, p.state.as_str()) {
                             (Some(RelayOrigin { from, .. }), state) => {
                                 let folder = core.settings().ok().map(|s| s.effective_save_folder());
@@ -1330,6 +1368,11 @@ impl Transfers {
         }
         let mut errors = vec![];
         for key in devices {
+            // A rediscovered row may no longer carry the original busy flag.
+            if let Some(job) = self.outgoing.values().find(|job| job.air.is_some() && job.device == key) {
+                errors.push(format!("{}: {}", job.peer_name, L::t("link.busy")));
+                continue;
+            }
             if self.service_concurrent
                 && self
                     .peers
@@ -1363,6 +1406,8 @@ impl Transfers {
                         id,
                         Outgoing {
                             device: key,
+                            peer_name: p.name.clone(),
+                            air: (p.protocol == "airdrop").then_some(AirSend::Connecting),
                             relay_from: relay_from.take(),
                             items: files.clone(),
                             progress: 0.,
@@ -1523,6 +1568,10 @@ impl Transfers {
 }
 
 #[cfg(test)]
+#[path = "upload_refusal.rs"]
+mod upload_refusal;
+
+#[cfg(test)]
 mod transfer_parity {
     use super::*;
 
@@ -1604,6 +1653,184 @@ mod transfer_parity {
 
     fn air(core: &CoreRuntime, tr: &mut Transfers, data: Value) {
         tr.event(core, &json!({"protocol":"airdrop","data":data})).unwrap();
+    }
+
+    fn queue_air(tr: &mut Transfers, id: &str) {
+        let mut peer = PeerDevice::new(id, id, "airdrop");
+        peer.busy = true;
+        peer.state = "asking".into();
+        tr.peers.push(peer);
+        tr.outgoing.insert(id.into(), Outgoing {
+            device: id.into(), peer_name: "Phone".into(), air: Some(AirSend::Connecting), items: vec!["a.txt".into()],
+            relay_from: None, progress: 0., armed: None, meter: Meter::default(),
+        });
+    }
+
+    #[test]
+    fn only_live_air_offers_hold_the_channel_across_retries_and_parallel_requests() {
+        with_airdrop(|core, tr| {
+            queue_air(tr, "tx");
+            let phase = |tr: &mut Transfers, phase: &str| {
+                air(core, tr, json!({"event":"send","id":"tx","state":"asking","phase":phase}));
+            };
+            assert!(tr.has_air_work() && !tr.has_air_offer());
+            phase(tr, "connect");
+            assert!(!tr.has_air_offer());
+            phase(tr, "ask");
+            assert!(tr.has_air_offer() && !tr.radio_activity().0);
+            phase(tr, "connect");
+            assert!(!tr.has_air_offer());
+            phase(tr, "ask");
+            air(core, tr, json!({"event":"asked","id":"rx","sender":"iPad","peer":"fe80::2","waits":true}));
+            phase(tr, "connect");
+            assert!(tr.has_air_offer() && !tr.radio_activity().0);
+            air(core, tr, json!({"event":"answered","id":"rx","how":"declined"}));
+            assert!(!tr.has_air_offer() && tr.has_air_work());
+            phase(tr, "ask");
+            air(core, tr, json!({"event":"send","id":"tx","state":"sending","done":0}));
+            assert!(!tr.has_air_offer() && tr.radio_activity().0);
+        });
+    }
+
+    #[test]
+    fn air_send_tracks_retry_and_terminal_even_after_the_peer_row_disappears() {
+        with_airdrop(|core, tr| {
+            queue_air(tr, "tx");
+            air(core, tr, json!({"event":"send","id":"tx","state":"asking","phase":"ask"}));
+            tr.peers.clear();
+            tr.event(core, &json!({"protocol":"mta","data":{
+                "event":"send","id":"tx","state":"failed"
+            }})).unwrap();
+            assert!(tr.has_air_offer());
+            air(core, tr, json!({"event":"send","id":"tx","state":"asking","phase":"connect"}));
+            assert!(!tr.has_air_offer() && tr.has_air_work());
+            air(core, tr, json!({"event":"send","id":"tx","state":"asking","phase":"ask"}));
+            assert!(tr.has_air_offer());
+            air(core, tr, json!({"event":"send","id":"tx","state":"sending"}));
+            assert!(tr.radio_activity().0 && !tr.has_air_offer());
+            air(core, tr, json!({"event":"send","id":"tx","state":"failed"}));
+            assert!(tr.finished() && !tr.radio_activity().0 && !tr.has_air_work());
+        });
+    }
+
+    #[test]
+    fn upload_refusal_releases_the_radio_and_records_failure_once() {
+        for listed in [true, false] {
+            with_airdrop(|core, tr| {
+                queue_air(tr, "tx");
+                air(core, tr, json!({"event":"send","id":"tx","state":"finishing"}));
+                assert!(tr.radio_activity().0);
+                if !listed {
+                    tr.peers.clear();
+                }
+                // The built-in transport translates /Upload refusal before dispatch.
+                let failed = json!({"event":"send","id":"tx","state":"failed","reason":"upload_refused"});
+                air(core, tr, failed.clone());
+                air(core, tr, failed);
+                assert!(tr.finished() && !tr.has_air_work() && !tr.radio_activity().0);
+                if listed {
+                    assert!(!tr.peers[0].busy);
+                    assert_eq!(tr.peers[0].state, "failed");
+                } else {
+                    assert!(tr.peers.is_empty() && tr.outcomes.is_empty());
+                }
+                let history = core.history();
+                assert_eq!(history.len(), 1);
+                assert_eq!(history[0].status, "failed");
+                assert_eq!(history[0].error, "upload_refused");
+            });
+        }
+    }
+
+    #[test]
+    fn upload_refusal_distinguishes_an_early_rejection_from_a_missing_receipt() {
+        for (reason, phase, key) in [
+            ("upload_refused", "upload", "send.notDelivered"),
+            ("upload_refused", "receipt", "send.notDelivered"),
+            ("unconfirmed", "receipt", "send.unconfirmed"),
+        ] {
+            with_airdrop(|core, tr| {
+                queue_air(tr, "tx");
+                let event = json!({"event":"send","id":"tx","state":"failed","reason":reason,"phase":phase});
+                air(core, tr, event);
+                assert_eq!(tr.outcomes["tx"], L::t("send.failed") + &L::t(key));
+                assert_eq!(core.history()[0].error, reason);
+                assert!(tr.finished() && !tr.has_air_work());
+            });
+        }
+    }
+
+    #[test]
+    fn a_rediscovered_target_cannot_duplicate_a_live_job_or_lose_its_receipt() {
+        with_airdrop(|core, tr| {
+            queue_air(tr, "tx");
+            tr.peers[0] = PeerDevice::new("tx", "new name", "airdrop");
+            let duplicate = tr.send(core, vec!["b.txt".into()], vec!["tx".into()]);
+            assert_eq!(duplicate.unwrap_err(), format!("Phone: {}", L::t("link.busy")));
+            assert_eq!(tr.outgoing.len(), 1);
+            tr.peers.clear();
+            air(core, tr, json!({"event":"send","id":"tx","state":"sent","done":80}));
+            assert!(tr.finished() && tr.peers.is_empty() && tr.reset_at.is_empty());
+            let history = core.history();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].peer, "Phone");
+            assert_eq!(history[0].status, "done");
+        });
+    }
+
+    #[test]
+    fn air_stop_or_next_ready_clears_a_missed_terminal_without_a_peer_row() {
+        with_airdrop(|core, tr| {
+            for stopped in [true, false] {
+                queue_air(tr, "tx");
+                air(core, tr, json!({"event":"send","id":"tx","state":"asking","phase":"ask"}));
+                tr.peers.clear();
+                tr.clear_worker("xiaomi-lyra");
+                assert!(tr.has_air_offer());
+                if stopped {
+                    tr.air_stopped();
+                } else {
+                    air(core, tr, json!({"event":"ready"}));
+                }
+                assert!(tr.finished() && !tr.has_air_offer());
+            }
+        });
+    }
+
+    #[test]
+    fn air_offer_expiry_releases_only_the_matching_request() {
+        with_airdrop(|core, tr| {
+            for id in ["rx1", "rx2"] {
+                air(core, tr, json!({"event":"asked","id":id,"sender":id,"waits":true}));
+            }
+            air(core, tr, json!({"event":"answered","id":"rx1","how":"expired"}));
+            assert!(!tr.incoming.contains_key("rx1") && tr.has_air_offer());
+            air(core, tr, json!({"event":"answered","id":"rx2","how":"left"}));
+            assert!(tr.finished() && !tr.has_air_offer() && !tr.has_air_work());
+        });
+    }
+
+    #[test]
+    fn radio_yield_tracks_parallel_airdrop_jobs_and_mta() {
+        with_airdrop(|core, tr| {
+            queue_air(tr, "a");
+            queue_air(tr, "b");
+            tr.peers.push(PeerDevice::new("c", "c", "mta2"));
+            assert_eq!(tr.radio_activity(), (false, false));
+            air(core, tr, json!({"event":"send","id":"a","state":"asking","phase":"ask"}));
+            air(core, tr, json!({"event":"send","id":"b","state":"asking","phase":"connect"}));
+            assert!(tr.has_air_offer() && !tr.radio_activity().0);
+            air(core, tr, json!({"event":"send","id":"a","state":"sending"}));
+            assert_eq!(tr.radio_activity(), (true, false));
+            air(core, tr, json!({"event":"send","id":"b","state":"finishing"}));
+            air(core, tr, json!({"event":"send","id":"a","state":"sent"}));
+            tr.peers[2].busy = true;
+            assert_eq!(tr.radio_activity(), (true, true));
+            air(core, tr, json!({"event":"send","id":"b","state":"sent"}));
+            assert_eq!(tr.radio_activity(), (false, true));
+            tr.peers[2].busy = false;
+            assert_eq!(tr.radio_activity(), (false, false));
+        });
     }
 
     #[test]
@@ -1788,23 +2015,40 @@ mod transfer_parity {
     }
 
     #[test]
-    fn reverse_receive_send_feedback_expires_without_removing_live_phone() {
-        for (state, ms) in [("sent", 3500), ("cancelled", 2200)] {
+    fn airdrop_send_feedback_releases_the_peer_and_keeps_upload_failures_visible() {
+        for (state, expiry) in [("sent", Some(3500)), ("cancelled", Some(2200)), ("failed", None)] {
             with_airdrop(|core, tr| {
                 let mut p = PeerDevice::new("phone","phone","airdrop");
                 p.busy = true;
+                p.state = "finishing".into();
                 tr.peers.push(p);
                 tr.outgoing.insert("tx".into(), Outgoing {
-                    device:"phone".into(), items:vec!["a.txt".into()], relay_from:None,
+                    device:"phone".into(), peer_name:"phone".into(), air:Some(AirSend::Transferring), items:vec!["a.txt".into()], relay_from:None,
                     progress:0., armed:None, meter:Meter::default(),
                 });
                 let before = Instant::now();
-                air(core, tr, json!({"event":"send","id":"tx","state":state}));
-                assert!(!tr.reset_completed(before + std::time::Duration::from_millis(ms-1)));
-                assert_eq!(tr.peers[0].state, state);
-                assert!(tr.reset_completed(Instant::now() + std::time::Duration::from_millis(ms)));
-                assert_eq!(tr.peers[0].state, "");
-                assert!(tr.finished());
+                let mut event = json!({"event":"send","id":"tx","state":state});
+                if state == "failed" {
+                    event["reason"] = json!("upload_refused");
+                }
+                assert!(tr.radio_activity().0);
+                air(core, tr, event.clone());
+                assert!(tr.finished() && !tr.has_air_work() && !tr.peers[0].busy);
+                if let Some(ms) = expiry {
+                    assert!(!tr.reset_completed(before + std::time::Duration::from_millis(ms-1)));
+                    assert_eq!(tr.peers[0].state, state);
+                    assert!(tr.reset_completed(Instant::now() + std::time::Duration::from_millis(ms)));
+                    assert_eq!(tr.peers[0].state, "");
+                } else {
+                    air(core, tr, event);
+                    assert!(!tr.reset_completed(Instant::now() + std::time::Duration::from_secs(5)));
+                    assert_eq!(tr.peers[0].state, "failed");
+                    assert_eq!(tr.outcomes["phone"], L::t("send.failed") + &L::t("send.notDelivered"));
+                    let history = core.history();
+                    assert_eq!(history.len(), 1);
+                    assert_eq!(history[0].status, "failed");
+                    assert_eq!(history[0].error, "upload_refused");
+                }
             });
         }
     }
@@ -1858,6 +2102,8 @@ mod transfer_parity {
             }
             x.outgoing.insert("job".into(), Outgoing {
                 device: "test".into(),
+                peer_name: "Phone".into(),
+                air: Some(AirSend::Connecting),
                 relay_from: Some(RelayOrigin { from: "Tablet".into(), cleanup }),
                 items, progress: 0., armed: None, meter: Meter::default(),
             });
@@ -1944,6 +2190,8 @@ mod transfer_parity {
             "job".into(),
             Outgoing {
                 device: "test".into(),
+                peer_name: "Phone".into(),
+                air: Some(AirSend::Connecting),
                 relay_from: None,
                 items: vec!["a.txt".into(), "b.txt".into()],
                 progress: 0.,
@@ -1963,28 +2211,6 @@ mod transfer_parity {
             .iter()
             .any(|r| r.status == "failed" && r.paths == ["a.txt"]));
     }
-}
-
-#[test]
-fn radio_yield_tracks_parallel_airdrop_jobs_and_mta() {
-    let mut tr = Transfers::default();
-    for (id, protocol) in [("a","airdrop"),("b","airdrop"),("c","mta2")] {
-        tr.peers.push(PeerDevice::new(id,id,protocol));
-    }
-    tr.peers[0].busy = true;
-    tr.peers[0].state = "asking".into();
-    assert_eq!(tr.radio_activity(), (false,false));
-    tr.peers[0].state = "sending".into();
-    assert_eq!(tr.radio_activity(), (true,false));
-    tr.peers[1].busy = true;
-    tr.peers[1].state = "finishing".into();
-    tr.peers[0].busy = false;
-    tr.peers[2].busy = true;
-    assert_eq!(tr.radio_activity(), (true,true));
-    tr.peers[1].busy = false;
-    assert_eq!(tr.radio_activity(), (false,true));
-    tr.peers[2].busy = false;
-    assert_eq!(tr.radio_activity(), (false,false));
 }
 
 #[test]

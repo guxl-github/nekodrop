@@ -10,8 +10,39 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, watch, Notify};
 
+enum Command {
+    Request(Value),
+    Activity(watch::Receiver<bool>, Value),
+}
+
+impl Command {
+    fn current(self) -> Option<Value> {
+        match self {
+            Self::Request(value) => Some(value),
+            // A disconnect followed by a reconnect also changes the watch
+            // version. Never replay a lease or hand-back on the new pipe.
+            Self::Activity(pipe, value) => (!pipe.has_changed().unwrap_or(true)).then_some(value),
+        }
+    }
+}
+
+fn watch_connection(source: &watch::Receiver<bool>) -> watch::Receiver<bool> {
+    let mut pipe = source.clone();
+    pipe.borrow_and_update();
+    pipe
+}
+
+// Activity shares the command FIFO, but may only be queued for a live pipe.
+// The UI will retry with its current state if the queue is full.
+fn try_activity(tx: &mpsc::Sender<Command>, mut pipe: watch::Receiver<bool>, cmd: Value) -> bool {
+    if !*pipe.borrow_and_update() {
+        return false;
+    }
+    tx.try_send(Command::Activity(pipe, cmd)).is_ok()
+}
+
 pub struct ServiceLink {
-    cmd_tx: mpsc::Sender<Value>,
+    cmd_tx: mpsc::Sender<Command>,
     hold_tx: watch::Sender<bool>,
     state_rx: watch::Receiver<Option<Value>>,
     connected_rx: watch::Receiver<bool>,
@@ -43,7 +74,7 @@ impl ServiceLink {
     }
 
     fn start(pipe_path: String, announce: bool) -> Self {
-        let (cmd_tx, mut cmd_rx) = mpsc::channel::<Value>(64);
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<Command>(64);
         let (state_tx, state_rx) = watch::channel::<Option<Value>>(None);
         let (conn_tx, connected_rx) = watch::channel::<bool>(false);
         let (events_tx, _) = broadcast::channel::<Value>(256);
@@ -137,6 +168,7 @@ impl ServiceLink {
                                         }
                                     }
                                     Some(cmd) = cmd_rx.recv() => {
+                                        let Some(cmd) = cmd.current() else { continue };
                                         let bytes = format!("{cmd}\n");
                                         if wr.write_all(bytes.as_bytes()).await.is_err() {
                                             break;
@@ -190,6 +222,10 @@ impl ServiceLink {
         *self.connected_rx.borrow()
     }
 
+    pub fn subscribe_connection(&self) -> watch::Receiver<bool> {
+        watch_connection(&self.connected_rx)
+    }
+
     pub fn subscribe_state(&self) -> watch::Receiver<Option<Value>> {
         self.state_rx.clone()
     }
@@ -203,14 +239,14 @@ impl ServiceLink {
         if self.quitting.load(Ordering::Acquire) {
             return false;
         }
-        self.cmd_tx.send(cmd).await.is_ok()
+        self.cmd_tx.send(Command::Request(cmd)).await.is_ok()
     }
 
     pub fn try_send_command(&self, cmd: Value) -> bool {
         if self.quitting.load(Ordering::Acquire) {
             return false;
         }
-        self.cmd_tx.try_send(cmd).is_ok()
+        self.cmd_tx.try_send(Command::Request(cmd)).is_ok()
     }
 
     pub async fn client_open(&self) -> bool {
@@ -225,7 +261,9 @@ impl ServiceLink {
         self.reconnect_notify.notify_one();
         let _ = self
             .cmd_tx
-            .send(json!({"do": service_protocol::commands::CLIENT_QUIT}))
+            .send(Command::Request(
+                json!({"do": service_protocol::commands::CLIENT_QUIT}),
+            ))
             .await;
         if self.quit_acked.load(Ordering::Acquire) {
             return true;
@@ -259,14 +297,36 @@ impl ServiceLink {
         .await
     }
 
+    fn queue_activity(&self, cmd: Value) -> bool {
+        !self.quitting.load(Ordering::Acquire)
+            && try_activity(&self.cmd_tx, self.connected_rx.clone(), cmd)
+    }
+
     pub async fn touch(&self) -> bool {
-        self.send_command(json!({"do": service_protocol::commands::TOUCH}))
-            .await
+        self.queue_activity(json!({"do": service_protocol::commands::TOUCH}))
+    }
+
+    /// An AirDrop offer or transfer needs a stable channel. Older services
+    /// ignore the optional flag and still refresh their idle timer.
+    pub async fn touch_airdrop(&self, active: bool) -> bool {
+        self.queue_activity(json!({
+            "do": service_protocol::commands::TOUCH,
+            "airActive": active,
+        }))
+    }
+
+    /// Keep the radio while connecting, but allow recovery on a dead channel.
+    /// Services without this qualifier keep the previous, stricter lease.
+    pub async fn touch_airdrop_connecting(&self) -> bool {
+        self.queue_activity(json!({
+            "do": service_protocol::commands::TOUCH,
+            "airActive": true,
+            "airConnecting": true,
+        }))
     }
 
     pub async fn transfer_done(&self) -> bool {
-        self.send_command(json!({"do": service_protocol::commands::TRANSFER_DONE}))
-            .await
+        self.queue_activity(json!({"do": service_protocol::commands::TRANSFER_DONE}))
     }
 
     pub fn hold_radio(&self, on: bool) -> bool {
@@ -405,6 +465,44 @@ impl Drop for ServiceLink {
             task.abort();
         }
     }
+}
+
+#[test]
+fn subscription_starts_at_the_current_connection_even_for_an_unread_clone() {
+    let (tx, source) = watch::channel(false);
+    tx.send(true).unwrap();
+    let mut pipe = watch_connection(&source);
+    assert!(*pipe.borrow());
+    assert!(!pipe.has_changed().unwrap());
+    tx.send(false).unwrap();
+    tx.send(true).unwrap();
+    assert!(pipe.borrow_and_update().has_changed());
+    assert!(!pipe.has_changed().unwrap());
+}
+
+#[test]
+fn activity_never_waits_for_queue_space_or_survives_a_pipe_change() {
+    let (tx, mut rx) = mpsc::channel(2);
+    let (conn, pipe) = watch::channel(false);
+    let touch = json!({"do": "touch", "airActive": true});
+    let done = json!({"do": "transfer-done"});
+    assert!(!try_activity(&tx, pipe.clone(), touch.clone()));
+    assert!(rx.try_recv().is_err());
+    conn.send(true).unwrap();
+    assert!(try_activity(&tx, pipe.clone(), touch.clone()));
+    assert!(tx.try_send(Command::Request(json!({"do": "status"}))).is_ok());
+    assert!(!try_activity(&tx, pipe.clone(), done.clone()));
+    assert_eq!(rx.try_recv().unwrap().current(), Some(touch.clone()));
+    assert!(try_activity(&tx, pipe.clone(), done));
+    conn.send(false).unwrap();
+    conn.send(true).unwrap();
+    assert_eq!(
+        rx.try_recv().unwrap().current(),
+        Some(json!({"do": "status"}))
+    );
+    assert_eq!(rx.try_recv().unwrap().current(), None);
+    assert!(try_activity(&tx, pipe, touch.clone()));
+    assert_eq!(rx.try_recv().unwrap().current(), Some(touch));
 }
 
 /// Fetches a single one-shot state snapshot directly from `\\.\pipe\nekodrop` (for CLI `status`).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// nekodrop NPP-Radio v1 daemon for Intel Wireless-AC 9560 (8086:A370) and 9260 (8086:2526), 9000-series.
+// nekodrop NPP-Radio v1 daemon for Intel Wireless-AC 8265, 9560 and 9260.
 // Speaks winawdl's \\.\pipe\winawdl-radio + SHM protocol to awdld.exe.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -164,10 +164,11 @@ std::filesystem::path exe_dir() {
   return std::filesystem::path(p).parent_path();
 }
 
-std::string resolve_firmware_path(const std::string &explicit_dir, bool discrete = false) {
+std::string resolve_firmware_path(const std::string &explicit_dir, bool discrete = false, bool intel8265 = false) {
   const char *const kNames[] = {
-      discrete ? "iwlwifi-9260-th-b0-jf-b0-46.ucode" : "iwlwifi-9000-pu-b0-jf-b0-46.ucode",
-      discrete ? "iwm-9260-46" : "iwm-9000-46",
+      intel8265 ? "iwlwifi-8265-36.ucode"
+                : (discrete ? "iwlwifi-9260-th-b0-jf-b0-46.ucode" : "iwlwifi-9000-pu-b0-jf-b0-46.ucode"),
+      intel8265 ? "iwm-8265-36" : (discrete ? "iwm-9260-46" : "iwm-9000-46"),
   };
   std::vector<std::filesystem::path> cands;
   if (!explicit_dir.empty()) {
@@ -178,7 +179,8 @@ std::string resolve_firmware_path(const std::string &explicit_dir, bool discrete
   const auto ed = exe_dir();
   for (const char *name : kNames) cands.push_back(ed / "firmware" / name);
   for (const char *name : kNames) cands.push_back(ed / name);
-  cands.push_back(ed / ".." / ".." / "third_party" / "linux-firmware-iwm9000" / kNames[0]);
+  cands.push_back(ed / ".." / ".." / "third_party" /
+                  (intel8265 ? "linux-firmware-iwm8000" : "linux-firmware-iwm9000") / kNames[0]);
   cands.push_back(ed / ".." / ".." / "third_party" / "ForbiddenItlwm" / "itlwm" / "firmware" / kNames[1]);
   std::error_code ec;
   for (const auto &c : cands) {
@@ -417,6 +419,7 @@ int main(int argc, char **argv) {
   IwmOptions opt;
   opt.fw_path = resolve_firmware_path(fw_dir);
   opt.fw_path_9260 = resolve_firmware_path(fw_dir, true);
+  opt.fw_path_8265 = resolve_firmware_path(fw_dir, false, true);
   opt.bt_coex = bt_coex;
   opt.edca_txop_us = edca_txop_us;
   opt.verbose = false;

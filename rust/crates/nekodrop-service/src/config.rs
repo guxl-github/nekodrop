@@ -6,7 +6,7 @@
 //! stops the service from starting.
 
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -77,20 +77,23 @@ pub struct ServiceConfig {
     /// How Wi-Fi and AirDrop share the card.
     #[serde(default, deserialize_with = "deserialize_net_mode")]
     pub mode: NetMode,
+    /// Board keys enabled through an explicit mode selection, never by an old default.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub concurrent_opt_in_cards: BTreeSet<String>,
     /// Tray Quit leaves the adapter with Windows until the desktop app reopens.
     pub paused_after_quit: bool,
     /// The AWDL channel to start on; the peer's channel is followed from there.
     pub start_channel: i32,
     /// Last country learned from a peer or a network, `""` if none.
     pub country: String,
-    /// Last 5 GHz channel a peer used (44 or 149), 0 if none.
+    /// Last working 5 GHz peer channel (44 or 149), 0 if none.
     pub peer_channel: i32,
     /// Keep AirDrop on this channel instead of following peers, 0 = automatic.
     pub pin_channel: i32,
     /// Optional 5 GHz AWDL start width per adapter model. Absent = backend policy.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub channel_widths: std::collections::BTreeMap<String, i32>,
-    /// A peer's channel sequence has included 149 here, so 149 is a safe fallback.
+    /// A peer's sequence included 149. This is a hint, not permission to transmit.
     pub peer_visits_149: bool,
     /// Experimental fast unlock of a passive 5 GHz AWDL channel.
     pub fast_unlock: bool,
@@ -148,6 +151,7 @@ impl Default for ServiceConfig {
     fn default() -> Self {
         Self {
             mode: NetMode::Concurrent,
+            concurrent_opt_in_cards: BTreeSet::new(),
             paused_after_quit: false,
             start_channel: 6,
             country: String::new(),
@@ -185,6 +189,26 @@ impl Default for ServiceConfig {
 }
 
 impl ServiceConfig {
+    pub fn concurrent_allowed(&self, instance_id: &str) -> bool {
+        crate::card_catalog::concurrent_opt_in_key(instance_id)
+            .is_none_or(|key| self.concurrent_opt_in_cards.contains(key))
+    }
+
+    /// Convert a fresh/legacy default only for the newly supported exact board.
+    pub fn apply_card_mode_default(&mut self, instance_id: &str) -> bool {
+        if self.mode == NetMode::Concurrent && !self.concurrent_allowed(instance_id) {
+            self.mode = NetMode::OnDemand;
+            true
+        } else { false }
+    }
+
+    /// Called only by the existing explicit mode command, before starting hardware work.
+    pub fn record_mode_choice(&mut self, instance_id: &str, mode: NetMode) -> bool {
+        let Some(key) = crate::card_catalog::concurrent_opt_in_key(instance_id) else { return false; };
+        if mode == NetMode::Concurrent { self.concurrent_opt_in_cards.insert(key.into()) }
+        else { self.concurrent_opt_in_cards.remove(key) }
+    }
+
     /// Loads settings from `path`; any failure yields defaults.
     pub fn load(path: &Path) -> Self {
         fs::read_to_string(path)
@@ -320,6 +344,60 @@ mod tests {
             serde_json::from_str::<NetMode>("\"OFF\"").unwrap(),
             NetMode::Off
         );
+    }
+
+    #[test]
+    fn newly_supported_board_requires_a_persisted_explicit_mode_choice() {
+        let id = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST";
+        let dir = test_dir("concurrent-opt-in");
+        let path = dir.path().join("service.json");
+        let mut cfg = ServiceConfig::load(&path);
+        assert!(cfg.apply_card_mode_default(id));
+        assert_eq!(cfg.mode, NetMode::OnDemand);
+        assert!(cfg.concurrent_opt_in_cards.is_empty());
+        fs::write(&path, r#"{"mode":"Concurrent","keepWindowsMac":false,"idleSeconds":47}"#).unwrap();
+        cfg = ServiceConfig::load(&path);
+        assert!(cfg.apply_card_mode_default(id));
+        assert_eq!(cfg.mode, NetMode::OnDemand);
+        assert!(!cfg.keep_windows_mac);
+        assert_eq!(cfg.idle_seconds, 47);
+        assert!(cfg.record_mode_choice(id, NetMode::Concurrent));
+        cfg.mode = NetMode::Concurrent;
+        cfg.save(&path).unwrap();
+        let mut enabled = ServiceConfig::load(&path);
+        assert!(!enabled.apply_card_mode_default(id));
+        assert_eq!(enabled.mode, NetMode::Concurrent);
+        assert!(enabled.concurrent_allowed(&id.to_ascii_lowercase()));
+        assert!(enabled.record_mode_choice(id, NetMode::OnDemand));
+        enabled.mode = NetMode::OnDemand;
+        enabled.save(&path).unwrap();
+        let mut disabled = ServiceConfig::load(&path);
+        assert_eq!(disabled.mode, NetMode::OnDemand);
+        assert!(disabled.concurrent_opt_in_cards.is_empty());
+        // An inherited/default Concurrent preference still is not a later opt-in.
+        disabled.mode = NetMode::Concurrent;
+        assert!(disabled.apply_card_mode_default(id));
+        assert_eq!(disabled.mode, NetMode::OnDemand);
+    }
+
+    #[test]
+    fn concurrent_opt_in_policy_leaves_other_boards_and_modes_unchanged() {
+        for id in [r"PCI\VEN_8086&DEV_2723", r"PCI\VEN_14C3&DEV_7922",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_01",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00",
+            r"PCI\VEN_14C3&DEV_0608&SUBSYS_46801A3B&REV_00",
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_000", r"PCI\VEN_14C3&DEV_7961"] {
+            let mut cfg = ServiceConfig::default();
+            assert!(!cfg.apply_card_mode_default(id));
+            assert!(!cfg.record_mode_choice(id, NetMode::Concurrent));
+            assert_eq!(cfg.mode, NetMode::Concurrent);
+            assert!(cfg.concurrent_opt_in_cards.is_empty());
+        }
+        for mode in [NetMode::OnDemand, NetMode::Dedicated, NetMode::Off] {
+            let mut cfg = ServiceConfig { mode, ..Default::default() };
+            assert!(!cfg.apply_card_mode_default(r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00"));
+            assert_eq!(cfg.mode, mode);
+        }
     }
 
     #[test]

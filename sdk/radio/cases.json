@@ -32,6 +32,11 @@
     "Wireless-AC 9560 (9000, experimental)"
   ],
   [
+    "PCI\\VEN_8086&DEV_24FD",
+    "listed",
+    "Wireless-AC 8265 (8000, experimental)"
+  ],
+  [
     "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01",
     "listed",
     "WCN7850 (FastConnect 7800)"
@@ -46,12 +51,26 @@
     "unsupported-board"
   ],
   [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01",
+    "listed",
+    "WCN7850 (FastConnect 7800)"
+  ],
+  [
+    "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01",
+    "unsupported-board"
+  ],
+  [
     "PCI\\VEN_17CB&DEV_1107",
     "need-board"
   ],
   [
     "PCI\\VEN_17CB&DEV_1107&SUBSYS_12341028&REV_01",
     "unsupported-board"
+  ],
+  [
+    "USB\\VID_A69C&PID_88DE&REV_0100",
+    "listed",
+    "AIC8800DC (USB, experimental)"
   ],
   [
     "USB\\VID_A69C&PID_8D81&REV_0100&MI_02",
@@ -100,5 +119,22 @@
   [
     "AX211",
     "invalid"
+  ],
+  [
+    "USB\\VID_0DB0&PID_991D&REV_0000",
+    "listed",
+    "MSI AXE5400 (RTL8852CU, experimental)"
+  ],
+  [
+    "USB\\VID_0DB0&PID_991E",
+    "research"
+  ],
+  [
+    "USB\\VID_0DB0&PID_991D0",
+    "invalid"
+  ],
+  [
+    "PCI\\VEN_0DB0&DEV_991D",
+    "research"
   ]
 ]

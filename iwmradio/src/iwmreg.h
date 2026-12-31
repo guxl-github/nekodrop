@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Intel 9000-series (Wireless-AC 9560 / Jefferson Peak, PCI 8086:A370)
-// CSR, PRPH, FH DMA, MQ-RX RFH, SCD, and MVM API 46 wire definitions.
+// Intel 8000/9000-series (Wireless-AC 8265 / 9560 / 9260) CSR, PRPH, FH DMA,
+// legacy and MQ-RX, SCD, and MVM wire definitions.
 // Derived from OpenBSD if_iwmreg.h / ForbiddenItlwm hal_iwm / Linux iwlwifi.
 #pragma once
 
@@ -168,11 +168,33 @@ constexpr uint32_t IWM_RFH_GEN_CFG_RFH_DMA_SNOOP       = 1u << 1;
 constexpr uint32_t IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_64    = 0x00000000u;
 constexpr uint32_t IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_128   = 0x00000010u;
 
-/* The 9260 is a card of its own; the 9560 is a radio behind the chipset (CNVi). */
-constexpr bool iwm_is_discrete(uint16_t pci_device) { return pci_device == 0x2526u; }
+/* 8265 and 9260 are discrete PCIe cards; 9560 is a CNVi radio. */
+constexpr bool iwm_is_8265(uint16_t pci_device) { return pci_device == 0x24FDu; }
+constexpr bool iwm_is_discrete(uint16_t pci_device) {
+  return iwm_is_8265(pci_device) || pci_device == 0x2526u;
+}
+constexpr bool iwm_uses_legacy_rx(uint16_t pci_device) { return iwm_is_8265(pci_device); }
 
 /* ---- Legacy Flow Handler (FH) TX & Firmware Service DMA (BAR0 direct) ---- */
 constexpr uint32_t IWM_FH_MEM_LOWER_BOUND              = 0x1000;
+constexpr uint32_t IWM_FH_MEM_RSCSR_CHNL0              = IWM_FH_MEM_LOWER_BOUND + 0xBC0;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_STTS_WPTR_REG    = IWM_FH_MEM_RSCSR_CHNL0;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_RBDCB_BASE_REG  = IWM_FH_MEM_RSCSR_CHNL0 + 0x004;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_RBDCB_WPTR_REG  = IWM_FH_MEM_RSCSR_CHNL0 + 0x008;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_RDPTR           = IWM_FH_MEM_RSCSR_CHNL0 + 0x00C;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_WPTR            = IWM_FH_RSCSR_CHNL0_RBDCB_WPTR_REG;
+constexpr uint32_t IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG   = IWM_FH_MEM_LOWER_BOUND + 0xC00;
+constexpr uint32_t IWM_FH_MEM_RCSR_CHNL0_RBDCB_WPTR   = IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG + 0x008;
+constexpr uint32_t IWM_FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ = IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG + 0x010;
+constexpr uint32_t IWM_FH_MEM_RSSR_RX_STATUS_REG     = IWM_FH_MEM_LOWER_BOUND + 0xC44;
+constexpr uint32_t IWM_FH_RSSR_CHNL0_RX_STATUS_CHNL_IDLE = 1u << 24;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL = 0x80000000u;
+constexpr uint32_t IWM_FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY = 0x00000004u;
+constexpr uint32_t IWM_FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL = 0x00001000u;
+constexpr unsigned IWM_FH_RCSR_RX_CONFIG_REG_IRQ_RBTH_POS = 4;
+constexpr unsigned IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS = 20;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_REG_VAL_RB_SIZE_4K = 0;
+constexpr unsigned IWM_RX_RB_TIMEOUT = 0x11;
 constexpr uint32_t IWM_FH_TFDIB_LOWER_BOUND            = IWM_FH_MEM_LOWER_BOUND + 0x900;
 constexpr uint32_t IWM_FH_KW_MEM_ADDR_REG              = IWM_FH_MEM_LOWER_BOUND + 0x97C;
 constexpr uint32_t IWM_FH_SRVC_LOWER_BOUND             = IWM_FH_MEM_LOWER_BOUND + 0x9C8;
@@ -246,6 +268,7 @@ constexpr unsigned IWM_TFD_QUEUE_SIZE_MAX        = 256;
 constexpr unsigned IWM_TFD_QUEUE_SIZE_BC_DUP     = 64;
 constexpr unsigned IWM_TFD_QUEUE_BC_SIZE         = IWM_TFD_QUEUE_SIZE_MAX + IWM_TFD_QUEUE_SIZE_BC_DUP;
 constexpr unsigned IWM_RX_MQ_RING_COUNT          = 512;
+constexpr unsigned IWM_RX_LEGACY_RING_COUNT      = 256;
 constexpr unsigned IWM_RBUF_SIZE                 = 4096;
 constexpr unsigned IWM_MAX_QUEUES                = 31;
 constexpr unsigned IWM_DEF_CMD_PAYLOAD_SIZE      = 320;
@@ -364,6 +387,7 @@ constexpr uint8_t IWM_TX_ANT_CONFIGURATION_CMD       = 0x98;
 constexpr uint8_t IWM_BT_CONFIG                      = 0x9B;
 constexpr uint8_t IWM_MAC_PM_POWER_TABLE             = 0xA9;
 constexpr uint8_t IWM_REPLY_RX_MPDU_CMD              = 0xC1;
+constexpr uint8_t IWM_REPLY_RX_PHY_CMD               = 0xC0;
 constexpr uint8_t IWM_BAR_FRAME_RELEASE              = 0xC2;
 constexpr uint8_t IWM_FRAME_RELEASE                  = 0xC3;
 constexpr uint8_t IWM_BA_NOTIF                       = 0xC5;
@@ -591,6 +615,60 @@ struct iwm_rb_status {
   uint32_t unused;
 };
 static_assert(sizeof(iwm_rb_status) == 12);
+
+constexpr unsigned IWM_RX_INFO_PHY_CNT = 8;
+constexpr unsigned IWM_RX_INFO_ENERGY_ANT_ABC_IDX = 1;
+constexpr uint32_t IWM_RX_INFO_ENERGY_ANT_A_MSK = 0x000000FFu;
+constexpr uint32_t IWM_RX_INFO_ENERGY_ANT_B_MSK = 0x0000FF00u;
+constexpr uint32_t IWM_RX_INFO_ENERGY_ANT_C_MSK = 0x00FF0000u;
+
+struct iwm_rx_phy_info {
+  uint8_t non_cfg_phy_cnt;
+  uint8_t cfg_phy_cnt;
+  uint8_t stat_id;
+  uint8_t reserved1;
+  uint32_t system_timestamp;
+  uint64_t timestamp;
+  uint32_t beacon_time_stamp;
+  uint16_t phy_flags;
+  uint16_t channel;
+  uint32_t non_cfg_phy[IWM_RX_INFO_PHY_CNT];
+  uint32_t rate_n_flags;
+  uint32_t byte_count;
+  uint16_t mac_active_msk;
+  uint16_t frame_time;
+};
+static_assert(sizeof(iwm_rx_phy_info) == 68);
+
+struct iwm_rx_mpdu_res_start {
+  uint16_t byte_count;
+  uint16_t reserved;
+};
+static_assert(sizeof(iwm_rx_mpdu_res_start) == 4);
+
+struct iwm_legacy_rx_mpdu_view {
+  const uint8_t *frame = nullptr;
+  uint16_t frame_len = 0;
+  uint32_t status = 0;
+};
+
+static inline bool iwm_parse_legacy_rx_mpdu(const uint8_t *payload, size_t payload_len,
+                                            iwm_legacy_rx_mpdu_view &out) {
+  constexpr size_t kStatusSize = sizeof(uint32_t);
+  if (!payload || payload_len < sizeof(iwm_rx_mpdu_res_start) + kStatusSize) return false;
+
+  const uint16_t byte_count = le16toh(static_cast<uint16_t>(payload[0] | (uint16_t(payload[1]) << 8)));
+  const size_t status_offset = sizeof(iwm_rx_mpdu_res_start) + byte_count;
+  if (byte_count < 10 || status_offset > payload_len || kStatusSize > payload_len - status_offset) return false;
+
+  out.frame = payload + sizeof(iwm_rx_mpdu_res_start);
+  out.frame_len = byte_count;
+  out.status = le32toh(uint32_t(payload[status_offset]) |
+                       (uint32_t(payload[status_offset + 1]) << 8) |
+                       (uint32_t(payload[status_offset + 2]) << 16) |
+                       (uint32_t(payload[status_offset + 3]) << 24));
+  return true;
+}
 
 struct iwm_cmd_header {
   uint8_t code;

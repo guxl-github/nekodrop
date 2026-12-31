@@ -127,7 +127,9 @@ public:
   bool tx_ba_active() const { return _tx_ba_state == TxBaState::Active; }
   bool tx_ba_firmware() const { return _tx_ba_state == TxBaState::Firmware; }
   /* Timers: call every few milliseconds from the device thread. */
-  void tick(uint64_t now_us);
+  /* host_only keeps buffering TAP frames during a pending pause but leaves the
+   * firmware running to complete in-flight TX. All other timers still run. */
+  void tick(uint64_t now_us, bool host_only = false);
   void stop();
 
   State state() const { return _state; }
@@ -173,9 +175,12 @@ public:
   /* Off the AP's channel while AWDL carries a transfer (sta_yield.h): a null
    * frame with the power-management bit asks the AP to buffer, then the
    * backend pauses the link; false brings it back and clears the bit.
-   * Windows' frames are dropped meanwhile. False if the backend cannot. */
-  bool set_yield(bool on);
+   * Windows frames wait in the bounded host queue. False if the backend cannot. */
+  bool set_yield(bool on, bool defer_pm = false);
   bool yielded() const { return _yield; }
+  bool yield_paused() const { return _yield_paused; }
+  bool yield_pm_sent() const { return _yield && _yield_pm_sent; }
+  uint64_t pending_yield_deadline() const { return _yield && !_yield_paused ? _yield_at : 0; }
   uint64_t yield_dropped() const { return _yield_dropped; }
   uint64_t yield_buffered() const { return _yield_buffered; }
   /* Leaves and joins again in 5 s (the radio's stall watchdog). */
@@ -184,6 +189,7 @@ public:
   }
 
 private:
+  friend struct MaYieldTest;
   void send_probe();
   void send_auth();
   void send_assoc();
@@ -228,7 +234,7 @@ private:
   void fail(const std::string &why);
   bool send_data(const uint8_t *da, uint16_t ethertype, const uint8_t *payload, size_t len, bool protect,
                  bool kick = true);
-  void send_null(bool power_save);
+  bool send_null(bool power_save);
   bool derive_ptk(const uint8_t anonce[32], uint8_t *out);
   /* The KCK (and KEK at +16) of the handshake in progress: the pending PTK
    * during a rekey, else the one in use. */
@@ -260,7 +266,7 @@ private:
   uint64_t _now = 0, _state_since = 0, _last_try = 0;
   unsigned _tries = 0, _joins = 0;
   /* set_yield: the null frame goes first, the link pauses at _yield_at. */
-  bool _yield = false, _yield_paused = false, _yield_unsupported = false;
+  bool _yield = false, _yield_paused = false, _yield_pm_sent = false, _yield_unsupported = false;
   uint64_t _yield_at = 0, _yield_dropped = 0, _yield_buffered = 0;
   /* Silence watchdog: the last frame from the AP, armed once one arrived
    * while connected; a directed probe at 20 s of silence, a rejoin at 60 s. */

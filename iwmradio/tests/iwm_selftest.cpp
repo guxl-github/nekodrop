@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Offline Intel Wireless-AC 9560 (9000-series, 8086:A370) firmware TLV,
-// paging, and hardware wire-format self-test.
+// Offline Intel Wireless-AC 8265/9560/9260 firmware TLV, paging, and
+// hardware wire-format self-test.
 #include "iwm_fw.h"
 #include "iwmreg.h"
 
@@ -15,7 +15,7 @@
 
 namespace {
 
-int run_selftest(const std::filesystem::path &fw_dir) {
+int run_selftest(const std::filesystem::path &fw_dir, const std::filesystem::path &fw_8265) {
   int failures = 0;
   const auto check = [&failures](bool condition, const char *message) {
     if (!condition) {
@@ -59,6 +59,26 @@ int run_selftest(const std::filesystem::path &fw_dir) {
             IWM_MAC_FLG_SHORT_SLOT == (1u << 4) &&
             IWM_MAC_QOS_FLG_UPDATE_EDCA == 1u,
         "AWDL TX lifetime and MAC EDCA/short-slot flags match 9000-series ABI");
+  check(iwm_is_8265(0x24FD) && iwm_uses_legacy_rx(0x24FD) &&
+            iwm_is_discrete(0x24FD) && !iwm_uses_legacy_rx(0xA370) &&
+            IWM_RX_LEGACY_RING_COUNT == 256u,
+        "8265 is routed to the discrete 8000-family legacy RX ring");
+
+  // Legacy 8000-family MPDU response has a byte-count prefix and trailing status.
+  {
+    std::array<uint8_t, 40> packet{};
+    packet[0] = 24;
+    packet[4] = 0x08;
+    const uint32_t status = IWM_RX_MPDU_RES_STATUS_CRC_OK | IWM_RX_MPDU_RES_STATUS_OVERRUN_OK;
+    std::memcpy(packet.data() + 28, &status, sizeof(status));
+    iwm_legacy_rx_mpdu_view view{};
+    check(iwm_parse_legacy_rx_mpdu(packet.data(), 32, view) &&
+              view.frame == packet.data() + sizeof(iwm_rx_mpdu_res_start) &&
+              view.frame_len == 24 && view.status == status,
+          "legacy RX MPDU parser extracts bounded frame and trailing status");
+    check(!iwm_parse_legacy_rx_mpdu(packet.data(), 31, view),
+          "legacy RX MPDU parser rejects a truncated trailing status");
+  }
 
   // 2. Real pinned linux-firmware 9000-series TLV + paging parse.
   std::string err;
@@ -106,8 +126,27 @@ int run_selftest(const std::filesystem::path &fw_dir) {
   }
   check(IWM_NUM_PHY_CTX >= 2u && IWM_MAX_BINDINGS >= 2u && sizeof(iwm_time_quota_cmd) == 64u,
         "multi-PHY/binding quota constants and TIME_QUOTA_CMD match 64-byte ABI");
-  check(iwm_is_discrete(0x2526) && !iwm_is_discrete(0xA370),
-        "only the 9260 is set up as a discrete card");
+  check(iwm_is_discrete(0x2526) && iwm_is_discrete(0x24FD) && !iwm_is_discrete(0xA370),
+        "8265 and 9260 are discrete cards while the 9560 is CNVi");
+
+  // Pinned 8265 firmware is API 36 and must be parsed separately from API 46.
+  {
+    const auto fw_path = fw_8265;
+    std::cout << "     " << fw_path.filename().string() << '\n';
+    IwmFwImage fw;
+    err.clear();
+    const bool loaded = iwm_load_firmware_file(fw_path.string(), fw, err);
+    check(loaded, "load pinned 8265 firmware");
+    if (!loaded) {
+      std::cout << "     detail: " << err << '\n';
+    } else {
+      check(fw.api_ver == 36u, "8265 firmware API version is 36");
+      check(fw.version_str.find("core33") != std::string::npos,
+            "8265 firmware version string identifies core33 build");
+      check(!fw.init.empty() && !fw.regular.empty() && fw.phy_config != 0u,
+            "8265 INIT/REGULAR sections and PHY SKU are populated");
+    }
+  }
 
   // 3. Reject missing, bad-magic, and truncated firmware files.
   IwmFwImage bad_fw;
@@ -182,16 +221,19 @@ int run_selftest(const std::filesystem::path &fw_dir) {
 
 int main(int argc, char **argv) {
   std::filesystem::path fw_dir = "third_party/linux-firmware-iwm9000";
+  std::filesystem::path fw_8265 = "third_party/linux-firmware-iwm8000/iwlwifi-8265-36.ucode";
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--fw-dir" && i + 1 < argc) {
       fw_dir = argv[++i];
+    } else if (arg == "--fw-8265" && i + 1 < argc) {
+      fw_8265 = argv[++i];
     } else {
-      std::cerr << "usage: iwm_selftest [--fw-dir <dir>]\n";
+      std::cerr << "usage: iwm_selftest [--fw-dir <dir>] [--fw-8265 <file>]\n";
       return 2;
     }
   }
-  const int failures = run_selftest(fw_dir);
+  const int failures = run_selftest(fw_dir, fw_8265);
   if (failures != 0) {
     std::cerr << "iwm_selftest: " << failures << " failure(s)\n";
     return 1;

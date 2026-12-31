@@ -524,6 +524,32 @@ impl DaemonChild {
         }
     }
 
+    /// Requests DMA-only suspend with a bounded wait and no forced termination.
+    pub async fn suspend(&self, timeout: Duration) -> bool {
+        let clean = tokio::time::timeout(timeout, async {
+            let mut child = self.child.lock().await;
+            let status = match child.try_wait() {
+                Ok(Some(status)) => status,
+                Ok(None) => {
+                    let _ = self.send_stdin_line("suspend").await;
+                    match child.wait().await {
+                        Ok(status) => status,
+                        Err(_) => return false,
+                    }
+                }
+                Err(_) => return false,
+            };
+            drop(child);
+            // A failed exit can carry the last off-bus/cleanup fault lines too.
+            self.close_stdin().await;
+            self.drain_readers().await;
+            status.success()
+        }).await.unwrap_or(false);
+        // A timeout retains the process and its DMA allocation. Never force-kill
+        // a radio during the bounded Windows suspend notification.
+        clean
+    }
+
     /// Stops the child according to `stop_mode` with a graceful `timeout` before falling back to kill.
     pub async fn stop_gracefully(&self, stop_mode: RadioStop, timeout: Duration) -> StopOutcome {
         let mut child = self.child.lock().await;
@@ -819,6 +845,71 @@ mod tests {
         assert!(!outcome.clean);
         assert_eq!(outcome.exit_code, Some(7));
         assert!(!outcome.forced_kill);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn suspend_uses_its_own_command_and_retains_a_timed_out_process() {
+        let dir = test_tempdir("daemon-suspend-");
+        let script = dir.path().join("suspend.cmd");
+        std::fs::write(&script, "@echo off\r\nset /p line=\r\nif \"%line%\"==\"suspend\" exit /b 0\r\nexit /b 2\r\n").unwrap();
+        let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+        let child = DaemonChild::spawn(cmd, ["/d", "/c", script.to_str().unwrap()], |_| {}).unwrap();
+        assert!(child.suspend(Duration::from_secs(5)).await);
+        let ping = Path::new(r"C:\Windows\System32\PING.EXE");
+        let stuck = DaemonChild::spawn(ping, ["-n", "30", "127.0.0.1"], |_| {}).unwrap();
+        assert!(!stuck.suspend(Duration::from_millis(100)).await);
+        assert!(stuck.try_exit_status().await.unwrap().is_none());
+        let _ = stuck.stop_gracefully(RadioStop::Kill, Duration::ZERO).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn suspend_budget_includes_child_and_stdin_lock_contention() {
+        let ping = Path::new(r"C:\Windows\System32\PING.EXE");
+        let child = DaemonChild::spawn(ping, ["-n", "30", "127.0.0.1"], |_| {}).unwrap();
+        let child_lock = child.child.lock().await;
+        assert!(!tokio::time::timeout(Duration::from_secs(2), child.suspend(Duration::from_millis(100)))
+            .await.expect("child lock exceeded suspend budget"));
+        drop(child_lock);
+        let stdin_lock = child.stdin.lock().await;
+        assert!(!tokio::time::timeout(Duration::from_secs(2), child.suspend(Duration::from_millis(100)))
+            .await.expect("stdin lock exceeded suspend budget"));
+        drop(stdin_lock);
+        assert!(child.try_exit_status().await.unwrap().is_none());
+        let _ = child.stop_gracefully(RadioStop::Kill, Duration::ZERO).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn suspend_drains_late_fault_output_after_a_failed_exit() {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured = lines.clone();
+        let (arrived, waiting) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let held = std::sync::Mutex::new(held);
+        let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+        let child = DaemonChild::spawn(cmd,
+            ["/d", "/c", "echo shutdown: DMA stop could not be verified 1>&2 & exit /b 7"],
+            move |line| {
+                if line.contains("DMA stop could not be verified") {
+                    let _ = arrived.send(());
+                    let _ = held.lock().unwrap().recv();
+                }
+                captured.lock().unwrap().push(line);
+            }).unwrap();
+        tokio::task::spawn_blocking(move || waiting.recv_timeout(Duration::from_secs(5)).unwrap())
+            .await.unwrap();
+        assert!(!child.wait().await.unwrap().success());
+        let unblock = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = release.send(());
+        });
+        let clean = child.suspend(Duration::from_secs(2)).await;
+        let drained = lines.lock().unwrap().iter().any(|line| line.contains("DMA stop could not be verified"));
+        unblock.join().unwrap();
+        assert!(!clean);
+        assert!(drained, "nonzero exit lost the departing radio's final fault");
     }
 
     #[cfg(windows)]

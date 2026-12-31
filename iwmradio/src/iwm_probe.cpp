@@ -48,6 +48,7 @@ int main(int argc, char **argv) {
 
   std::string fw_path = "firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode";
   std::string fw_path_9260 = "firmware/iwlwifi-9260-th-b0-jf-b0-46.ucode";
+  std::string fw_path_8265 = "firmware/iwlwifi-8265-36.ucode";
   uint8_t channel = 44;
   unsigned width = 80;
   unsigned listen_sec = 8;
@@ -56,6 +57,7 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--fw" && i + 1 < argc) fw_path = fw_path_9260 = argv[++i];
+    else if (a == "--fw-8265" && i + 1 < argc) fw_path_8265 = argv[++i];
     else if (a == "--ch" && i + 1 < argc) channel = static_cast<uint8_t>(std::atoi(argv[++i]));
     else if (a == "--width" && i + 1 < argc) width = static_cast<unsigned>(std::atoi(argv[++i]));
     else if (a == "--sec" && i + 1 < argc) listen_sec = static_cast<unsigned>(std::atoi(argv[++i]));
@@ -67,10 +69,11 @@ int main(int argc, char **argv) {
     std::cout << "[iwm_probe] " << s << std::endl;
   };
 
-  log("Intel Wireless-AC 9560 / 9260 Bring-Up Probe v2");
+  log("Intel Wireless-AC 8265 / 9560 / 9260 Bring-Up Probe v2");
   IwmOptions opt;
   opt.fw_path = fw_path;
   opt.fw_path_9260 = fw_path_9260;
+  opt.fw_path_8265 = fw_path_8265;
   opt.bt_coex = IWM_BT_COEX_BT;
 
   IwmDevice dev(log, opt);

@@ -15,6 +15,10 @@ Automatic driver takeover is restricted to the OEM subsystems listed here:
   ```text
   bus=pci,vendor=17cb,device=1107,subsystem-vendor=1eac,subsystem-device=8000,qmi-chip-id=2,qmi-board-id=255
   ```
+- **Experimental Hardware ID**: `PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA` (`REV_01`, Lenovo ThinkPad T14s Gen 6 / NCM825), with its own exact entry:
+  ```text
+  bus=pci,vendor=17cb,device=1107,subsystem-vendor=17aa,subsystem-device=e0e6,qmi-chip-id=2,qmi-board-id=255
+  ```
 - **Firmware**: `ath12k/WCN7850/hw2.0/ncm865/{amss.bin,m3.bin}` and `ath12k/WCN7850/hw2.0/board-2.bin` (pinned in `scripts/fetch-deps.ps1`).
 
 Unverified `17CB:1107` OEM subsystems are **not** taken over automatically: `winawdl_regproxy.inf`, `qcaradio/radio.json`, `CardCatalog`, and `installer/install.ps1` keep the native `qcwlan` driver in place and report the unsupported board. `qca::select_bdf()` also refuses generic reference-board or `board_id=255` fallbacks.

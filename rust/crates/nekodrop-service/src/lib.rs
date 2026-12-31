@@ -61,14 +61,19 @@ fn apply_manual_card(cfg: &ServiceConfig) {
     card::set_manual_selection(cfg.manual_card.clone(), cfg.manual_model.clone());
 }
 
+fn load_system_radio_plugins(cfg: &ServiceConfig) -> RadioPluginHost {
+    if cfg.allow_unsigned_local_radio_plugins {
+        tracing::warn!(
+            "ignoring allowUnsignedLocalRadioPlugins in service.json: the SYSTEM service requires signed radio plugins"
+        );
+    }
+    RadioPluginHost::load_trusted(&RadioPluginHost::default_root(), None)
+}
+
 fn run_give_back() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
     apply_manual_card(&cfg);
-    let plugins = RadioPluginHost::load(
-        &RadioPluginHost::default_root(),
-        cfg.allow_unsigned_local_radio_plugins,
-        None,
-    );
+    let plugins = load_system_radio_plugins(&cfg);
     let sup = Supervisor::new(cfg, &plugins);
     sup.shutdown();
     if sup.state() == supervisor::RadioState::Error {
@@ -192,11 +197,7 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
 
     if args.iter().any(|a| a == "--dump-profiles") {
         let cfg = ServiceConfig::load(&default_config_path());
-        let plugins = RadioPluginHost::load(
-            &RadioPluginHost::default_root(),
-            cfg.allow_unsigned_local_radio_plugins,
-            None,
-        );
+        let plugins = load_system_radio_plugins(&cfg);
         println!(
             "{}",
             serde_json::to_string_pretty(&Supervisor::dump(&plugins)).unwrap()
@@ -233,7 +234,7 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
 
     if args.iter().any(|a| a == "--console") {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        return match rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1)) {
+        return match rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1, None)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!("console service failed: {e}");
@@ -262,7 +263,7 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
     #[cfg(not(windows))]
     {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let _ = rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1));
+        let _ = rt.block_on(run_service_loop(None, tokio::sync::watch::channel(None).1, None));
         ExitCode::SUCCESS
     }
 }
@@ -270,6 +271,7 @@ pub fn run_from_args(args: Vec<String>) -> ExitCode {
 async fn run_service_loop(
     external_stop: Option<tokio::sync::watch::Receiver<bool>>,
     mut wake: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
+    power_supervisor: Option<Arc<std::sync::OnceLock<(Arc<Supervisor>, tokio::runtime::Handle)>>>,
 ) -> std::io::Result<()> {
     let _lease = tokio::task::spawn_blocking(|| {
         recovery::lease(&default_data_dir(), std::time::Duration::from_secs(100))
@@ -278,11 +280,7 @@ async fn run_service_loop(
     .map_err(std::io::Error::other)??;
     let cfg_path = default_config_path();
     let cfg = ServiceConfig::load(&cfg_path);
-    let plugins = RadioPluginHost::load(
-        &RadioPluginHost::default_root(),
-        cfg.allow_unsigned_local_radio_plugins,
-        None,
-    );
+    let plugins = load_system_radio_plugins(&cfg);
     tracing::info!(
         "nekodrop-service (rust) starting: {} built-in profiles, {} radio plugin(s), {} broken",
         card_catalog::builtin_profiles().len(),
@@ -304,6 +302,9 @@ async fn run_service_loop(
             }))
             .with_state_callback(Arc::new(move |snap| pipe_for_cb.broadcast_state(snap))),
     );
+    if let Some(power_supervisor) = power_supervisor {
+        let _ = power_supervisor.set((sup.clone(), tokio::runtime::Handle::current()));
+    }
 
     let (stop_tx, stop_rx) = match external_stop {
         Some(rx) => (None, rx),
@@ -394,6 +395,8 @@ fn run_windows_service() -> windows_service::Result<()> {
             service_control_handler::ServiceStatusHandle,
         >::new());
         let stop_status = stopping.clone();
+        let power_supervisor = Arc::new(std::sync::OnceLock::<(Arc<Supervisor>, tokio::runtime::Handle)>::new());
+        let power_handler = power_supervisor.clone();
         let status_handle =
             match service_control_handler::register(SERVICE_NAME, move |ev| match ev {
                 ServiceControl::Stop | ServiceControl::Shutdown => {
@@ -412,6 +415,14 @@ fn run_windows_service() -> windows_service::Result<()> {
                     ServiceControlHandlerResult::NoError
                 }
                 ServiceControl::PowerEvent(event) => {
+                    if matches!(event, PowerEventParam::Suspend) {
+                        if let Some((sup, runtime)) = power_handler.get() {
+                            // SCM invokes this callback on its own thread. The
+                            // daemon stop path needs the service's Tokio reactor.
+                            let _runtime = runtime.enter();
+                            sup.suspend();
+                        }
+                    }
                     if matches!(event, PowerEventParam::ResumeAutomatic) {
                         let _ = wake_tx.send(Some(std::time::Instant::now()));
                     }
@@ -438,7 +449,7 @@ fn run_windows_service() -> windows_service::Result<()> {
         });
 
         if let Ok(rt) = tokio::runtime::Runtime::new() {
-            let _ = rt.block_on(run_service_loop(Some(stop_rx), wake_rx));
+            let _ = rt.block_on(run_service_loop(Some(stop_rx), wake_rx, Some(power_supervisor)));
         }
 
         let _ = status_handle.set_service_status(ServiceStatus {
@@ -467,8 +478,8 @@ fn run_selftest() -> Result<String, String> {
     known_networks::selftest();
     icmp::selftest();
     let profiles = card_catalog::builtin_profiles();
-    if profiles.len() != 46 {
-        return Err(format!("expected 46 profiles, got {}", profiles.len()));
+    if profiles.len() != 49 {
+        return Err(format!("expected 49 profiles, got {}", profiles.len()));
     }
     let ax210 = card_catalog::classify_instance_id(r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086\4&1")
         .ok_or_else(|| "failed to classify AX210 profile".to_string())?;

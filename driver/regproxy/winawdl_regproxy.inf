@@ -6,9 +6,12 @@
 ; Realtek RTL8852CE (10EC:C852) and RTL8922AE (10EC:8922), and MediaTek
 ; MT7902 / MT7920 / MT7921 / MT7922 (14C3:7902, 0616, 7922, 7920, 7961, 0608), MT7925
 ; (14C3:7925, 0717) and MT7927 (14C3:7927, 6639, 0738, experimental).
-; Adapted from winawdl's RTL8852CE proxy. Matches only the generic device IDs
-; (no SUBSYS), which rank below the vendors' own drivers, so adding it takes
-; over nothing: NekoDropService (or scripts\take-card.ps1) binds it explicitly.
+; Adapted from winawdl's RTL8852CE proxy. Intel, Realtek, and MediaTek entries
+; match generic device IDs (no SUBSYS) which rank below vendors' own drivers;
+; Qualcomm WCN7850 entries match verified OEM SUBSYS IDs so unverified boards
+; stay ineligible, and locally signed regproxy packages still rank below WHQL-
+; signed qcwlan64.inf on the same SUBSYS ID. Adding the package takes over
+; nothing: NekoDropService (or scripts\take-card.ps1) binds it explicitly.
 
 [Version]
 Signature   = "$Windows NT$"
@@ -52,6 +55,7 @@ HKR,,Icon,,"-5"
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_E440
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_A370
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_2526
+%DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_24FD
 %DeviceDescRtl% = RegProxy, PCI\VEN_10EC&DEV_C852
 %DeviceDescRtl8822% = RegProxy, PCI\VEN_10EC&DEV_C822
 %DeviceDescRtl8821% = RegProxy, PCI\VEN_10EC&DEV_C821
@@ -73,6 +77,7 @@ HKR,,Icon,,"-5"
 %DeviceDescMt7927% = RegProxy, PCI\VEN_14C3&DEV_0738
 %DeviceDescQca% = RegProxy, PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B
 %DeviceDescQca% = RegProxy, PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC
+%DeviceDescQca% = RegProxy, PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA
 
 [SourceDisksNames]
 1 = %DiskName%

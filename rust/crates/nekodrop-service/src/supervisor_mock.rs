@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 use crate::card_catalog::ChipKind;
+#[cfg(test)]
+#[path = "supervisor_channel_tests.rs"]
+mod channels;
 #[derive(Default)]
 struct Sim {
     ops: Vec<String>,
     lines: Vec<Output>,
     generation: u64,
+    awdl_generation: u64,
     radio: bool,
     awdl: bool,
     proxy: bool,
@@ -30,6 +34,8 @@ struct Sim {
     proxy_changes_owner_on_failure: bool,
     stop_output: Option<Output>,
     on_stop: Option<Box<dyn FnOnce() + Send>>,
+    on_output: Option<Box<dyn FnOnce() + Send>>,
+    suspend_budget: Option<Duration>,
     saved_off_bus: bool,
     bus_recovered: bool,
     probe_failure: bool,
@@ -38,7 +44,12 @@ struct Sim {
     saved_config: Option<ServiceConfig>,
     persist_error: bool,
     on_find: Option<Box<dyn FnOnce() + Send>>,
+    on_firmware: Option<Box<dyn FnOnce() + Send>>,
+    on_bind: Option<Box<dyn FnOnce() + Send>>,
+    on_radio: Option<Box<dyn FnOnce() + Send>>,
+    fail_radio: bool,
     instance_id: Option<String>,
+    no_card: bool,
     native_inf: Option<String>,
     manual_instances: HashMap<String, String>,
     no_auto_saved: bool,
@@ -79,6 +90,20 @@ impl MockHardwareBackend {
             radio: true,
             line: line.into(),
         })
+    }
+    fn awdl_line(&self, line: &str) {
+        let mut m = self.state();
+        let generation = m.awdl_generation;
+        m.lines.push(Output {
+            generation,
+            radio: false,
+            line: line.into(),
+        })
+    }
+    fn unicast(&self, rx: u64) {
+        self.awdl_line(&format!(
+            "INFO : peers 1 | rx action 12, data {rx} (3 joined) | tx action 38, data 23 | unicast rx {rx} | sync tree"
+        ));
     }
     fn ordered(&self, ops: &[&str]) {
         let m = self.state();
@@ -139,6 +164,9 @@ impl HardwareBackend for MockHardwareBackend {
         let on_find = self.state().on_find.take();
         if let Some(on_find) = on_find {
             on_find();
+        }
+        if self.state().no_card {
+            return None;
         }
         let (proxy, failed, instance_id, native_inf, provider) = {
             let m = self.state();
@@ -235,6 +263,8 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn bind_proxy(&self, _: &CardInfo) -> Result<()> {
         self.record("proxy");
+        let on_bind = self.state().on_bind.take();
+        if let Some(on_bind) = on_bind { on_bind(); }
         let mut m = self.state();
         if m.proxy_bind_pending {
             return Err("driver bind pending".into());
@@ -244,6 +274,11 @@ impl HardwareBackend for MockHardwareBackend {
             return Err("proxy failed".into());
         }
         m.proxy = true;
+        Ok(())
+    }
+    fn ensure_firmware(&self, _: &CardInfo) -> Result<()> {
+        let on_firmware = self.state().on_firmware.take();
+        if let Some(on_firmware) = on_firmware { on_firmware(); }
         Ok(())
     }
     fn bind_vendor(&self, _: &CardInfo, _: &str) -> Result<()> {
@@ -329,13 +364,17 @@ impl HardwareBackend for MockHardwareBackend {
     }
     fn radio(&self, launch: RadioLaunch, g: u64) -> Result<()> {
         self.record("radio");
+        let on_radio = self.state().on_radio.take();
+        if let Some(on_radio) = on_radio { on_radio(); }
         let mut m = self.state();
+        if std::mem::take(&mut m.fail_radio) { return Err("radio spawn failed".into()); }
         m.last_launch = Some(launch);
         m.radio = true;
         m.generation = g;
         Ok(())
     }
-    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, no_ldpc: bool, _: u64) -> Result<()> {
+    fn radio_present(&self) -> Option<bool> { Some(self.state().radio) }
+    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, no_ldpc: bool, g: u64) -> Result<()> {
         if no_rotation {
             self.record("awdld -R");
         }
@@ -343,7 +382,9 @@ impl HardwareBackend for MockHardwareBackend {
             self.record("awdld -L");
         }
         self.record("awdld");
-        self.state().awdl = true;
+        let mut m = self.state();
+        m.awdl_generation = g;
+        m.awdl = true;
         Ok(())
     }
     fn stop(&self, _: ChipTraits, only: bool) -> bool {
@@ -366,6 +407,11 @@ impl HardwareBackend for MockHardwareBackend {
         m.awdl = false;
         clean
     }
+    fn suspend(&self, traits: ChipTraits, timeout: Duration) -> bool {
+        self.state().suspend_budget = Some(timeout);
+        self.record("suspend-radio");
+        self.stop(traits, false)
+    }
     fn command(&self, line: &str) {
         self.record(line)
     }
@@ -378,6 +424,8 @@ impl HardwareBackend for MockHardwareBackend {
         }
     }
     fn output(&self) -> Vec<Output> {
+        let on_output = self.state().on_output.take();
+        if let Some(callback) = on_output { callback(); }
         std::mem::take(&mut self.state().lines)
     }
 }
@@ -396,6 +444,215 @@ fn boot(s: &Supervisor, h: &MockHardwareBackend, t: Instant) {
     s.tick(t);
     assert_eq!(s.snapshot()["radio"], "on")
 }
+#[test]
+fn mt7921_concurrent_uses_the_normal_mode_and_returns_the_adapter() {
+    let id = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST";
+    for (router, awdl) in [(44, 44), (161, 149)] {
+        let profile = crate::card_catalog::match_active(id).unwrap();
+        let h = Arc::new(MockHardwareBackend::with_profile(profile));
+        h.state().instance_id = Some(id.into());
+        h.state().current = Some(WlanNetwork {
+            ssid: "Home".into(), channel: router, passphrase: Some("password".into()),
+            ..Default::default()
+        });
+        let cfg = ServiceConfig {
+            mode: NetMode::OnDemand, pin_channel: awdl, country: "CN".into(),
+            ..Default::default()
+        };
+        let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+        let t = Instant::now();
+        s.boot();
+        s.tick(t);
+        assert!(!h.state().proxy);
+        assert_eq!(s.snapshot()["concurrentSupported"], true);
+        s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(1));
+        s.tick(t + sec(2));
+        h.line(&format!("ready on channel {awdl}"));
+        h.line("event: wifi connected");
+        s.tick(t + sec(3));
+        assert_eq!(s.snapshot()["effectiveMode"], "concurrent");
+        assert_eq!(s.snapshot()["wifi"], "connected");
+        let launch = h.state().last_launch.clone().unwrap();
+        assert_eq!(launch.args[0], awdl.to_string());
+        assert!(launch.args.iter().any(|arg| arg == "--sta-config"));
+        s.dispatch(1, &json!({"do":"mode","mode":"ondemand"}), t + sec(4));
+        s.tick(t + sec(5));
+        assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+        assert!(!h.state().proxy);
+        assert!(s.lock().rt.vendor_returned);
+    }
+}
+
+#[test]
+fn mt7921_concurrent_keeps_windows_on_an_unsupported_network() {
+    let profile = crate::card_catalog::match_active(
+        r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST",
+    ).unwrap();
+    let h = Arc::new(MockHardwareBackend::with_profile(profile));
+    h.state().instance_id = Some(r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST".into());
+    h.state().current = Some(WlanNetwork {
+        ssid: "Campus".into(), channel: 44, security: "WPA2-Enterprise".into(),
+        ..Default::default()
+    });
+    let s = Supervisor::with_backend(ServiceConfig::default(), &RadioPluginHost::default(), h.clone());
+    s.boot();
+    s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), Instant::now());
+    s.tick(Instant::now());
+    assert_eq!(s.snapshot()["concurrentFallback"], "enterprise");
+    assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+    assert!(!h.state().proxy);
+}
+
+#[cfg_attr(test, test)]
+fn mt7921_rollout_requires_an_explicit_concurrent_selection() {
+    let id = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST";
+    for cfg in [ServiceConfig::default(), serde_json::from_str::<ServiceConfig>(
+        r#"{"mode":"Concurrent","keepWindowsMac":false,"idleSeconds":47}"#).unwrap()] {
+        let h = Arc::new(MockHardwareBackend::with_profile(crate::card_catalog::match_active(id).unwrap()));
+        h.state().instance_id = Some(id.into());
+        h.state().current = Some(WlanNetwork { ssid: "Home".into(), channel: 161,
+            passphrase: Some("password".into()), ..Default::default() });
+        let keep_mac = cfg.keep_windows_mac;
+        let idle = cfg.idle_seconds;
+        let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+        let t = Instant::now();
+        s.boot();
+        s.tick(t);
+        assert_eq!(s.snapshot()["mode"], "ondemand");
+        assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+        assert_eq!(s.snapshot()["concurrentSupported"], true);
+        { let state = h.state(); assert!(!state.proxy && !state.radio); }
+        assert!(!h.state().ops.iter().any(|op| matches!(op.as_str(), "proxy" | "radio" | "restart")));
+        let saved = h.state().saved_config.clone().unwrap();
+        assert_eq!(saved.mode, NetMode::OnDemand);
+        assert!(saved.concurrent_opt_in_cards.is_empty());
+        assert_eq!(saved.keep_windows_mac, keep_mac);
+        assert_eq!(saved.idle_seconds, idle);
+        s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(1));
+        s.tick(t + sec(2));
+        h.line("ready on channel 149");
+        h.line("event: wifi connected");
+        s.tick(t + sec(3));
+        assert_eq!(s.snapshot()["effectiveMode"], "concurrent");
+        assert!(h.state().radio);
+        assert!(h.state().last_launch.as_ref().unwrap().args.iter().any(|arg| arg == "--sta-config"));
+        let enabled = h.state().saved_config.clone().unwrap();
+        assert!(enabled.concurrent_allowed(id));
+        assert_eq!(enabled.concurrent_opt_in_cards.len(), 1);
+        s.dispatch(1, &json!({"do":"mode","mode":"ondemand"}), t + sec(4));
+        s.tick(t + sec(5));
+        assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+        { let state = h.state(); assert!(!state.proxy && !state.radio); }
+        assert!(s.lock().config.concurrent_opt_in_cards.is_empty());
+        // A restart honors the saved explicit enable, rather than treating all
+        // Concurrent settings as legacy defaults.
+        let restarted = Supervisor::with_backend(enabled, &RadioPluginHost::default(), h.clone());
+        restarted.boot();
+        restarted.tick(t + sec(6));
+        assert_eq!(restarted.snapshot()["mode"], "concurrent");
+        assert_eq!(restarted.snapshot()["effectiveMode"], "concurrent");
+        assert!(h.state().radio);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn mt7921_rollout_manual_selection_uses_the_current_card() {
+    let id = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST";
+    let other = r"PCI\VEN_14C3&DEV_7922\OTHER";
+    // Both cards use the same MT792x traits; manual selection changes the resolved identity.
+    let h = Arc::new(MockHardwareBackend::with_profile(crate::card_catalog::match_active(id).unwrap()));
+    {
+        let mut m = h.state();
+        m.instance_id = Some(other.into());
+        m.manual_instances.insert(id.into(), id.into());
+        m.manual_instances.insert(other.into(), other.into());
+        m.current = Some(WlanNetwork { ssid: "Home".into(), channel: 161,
+            passphrase: Some("password".into()), ..Default::default() });
+    }
+    let s = Supervisor::with_backend(ServiceConfig { paused_after_quit: true,
+        ..Default::default() }, &RadioPluginHost::default(), h.clone());
+    let t = Instant::now();
+    s.boot();
+    s.tick(t);
+    assert_eq!(s.lock().active_instance_id, other);
+    h.state().ops.clear();
+    let reply = s.dispatch(1, &json!({"do":"card-manual","hw":id,"model":"mt7922"}), t + sec(1));
+    assert_eq!(reply[0], json!({"event":"card-manual","error":""}));
+    assert_eq!(s.lock().active_instance_id, id);
+    assert_eq!(s.snapshot()["mode"], "ondemand");
+    assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+    let migrated = h.state().saved_config.clone().unwrap();
+    assert_eq!(migrated.manual_card, id);
+    assert_eq!(migrated.mode, NetMode::OnDemand);
+    assert!(migrated.concurrent_opt_in_cards.is_empty());
+    assert_eq!(h.state().ops.iter().filter(|op| op.as_str() == "save").count(), 1);
+    let legacy_restart = Supervisor::with_backend(migrated, &RadioPluginHost::default(), h.clone());
+    legacy_restart.boot();
+    legacy_restart.tick(t + sec(2));
+    assert_eq!(legacy_restart.snapshot()["effectiveMode"], "ondemand");
+    s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(3));
+    let enabled = h.state().saved_config.clone().unwrap();
+    assert!(enabled.concurrent_allowed(id));
+    assert_eq!(enabled.concurrent_opt_in_cards.len(), 1);
+    assert!(enabled.concurrent_opt_in_cards.contains(crate::card_catalog::concurrent_opt_in_key(id).unwrap()));
+    {
+        let m = h.state();
+        assert!(!m.radio && !m.proxy);
+        assert!(!m.ops.iter().any(|op| matches!(op.as_str(), "proxy" | "radio" | "restart")));
+    }
+    // Re-resolve the persisted manual card at boot, then reopen the paused client.
+    h.state().instance_id = Some(other.into());
+    let restarted = Supervisor::with_backend(enabled, &RadioPluginHost::default(), h.clone());
+    restarted.boot();
+    restarted.tick(t + sec(4));
+    assert_eq!(restarted.lock().active_instance_id, id);
+    assert!(!h.state().radio);
+    restarted.dispatch(1, &json!({"do":"client-open"}), t + sec(5));
+    restarted.tick(t + sec(6));
+    h.line("ready on channel 149");
+    h.line("event: wifi connected");
+    restarted.tick(t + sec(7));
+    assert_eq!(restarted.snapshot()["effectiveMode"], "concurrent");
+    assert!(h.state().radio);
+    restarted.dispatch(1, &json!({"do":"client-quit"}), t + sec(8));
+    restarted.tick(t + sec(9));
+    s.dispatch(1, &json!({"do":"card-manual","hw":other,"model":"mt7922"}), t + sec(10));
+    s.dispatch(1, &json!({"do":"mode","mode":"ondemand"}), t + sec(11));
+    assert_eq!(s.lock().active_instance_id, other);
+    assert!(s.lock().config.concurrent_allowed(id));
+    s.dispatch(1, &json!({"do":"card-manual","hw":id,"model":"mt7922"}), t + sec(12));
+    h.state().no_card = true;
+    s.dispatch(1, &json!({"do":"card-manual","hw":id,"model":"mt7922"}), t + sec(13));
+    s.dispatch(1, &json!({"do":"mode","mode":"off"}), t + sec(14));
+    assert!(s.lock().active_instance_id.is_empty());
+    assert_eq!(s.snapshot()["card"], "");
+    assert!(s.lock().config.concurrent_allowed(id));
+    h.state().no_card = false;
+    s.dispatch(1, &json!({"do":"card-manual","hw":id,"model":"mt7922"}), t + sec(15));
+    s.dispatch(1, &json!({"do":"mode","mode":"ondemand"}), t + sec(16));
+    assert!(!s.lock().config.concurrent_allowed(id));
+}
+
+#[cfg_attr(test, test)]
+fn mt7921_rollout_does_not_change_other_boards() {
+    for id in [r"PCI\VEN_8086&DEV_2723", r"PCI\VEN_14C3&DEV_7922",
+        r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_01",
+        r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00", r"PCI\VEN_14C3&DEV_0608"] {
+        let profile = crate::card_catalog::match_active(id).unwrap();
+        let supported = profile.capabilities.supports_concurrent_wifi;
+        let h = Arc::new(MockHardwareBackend::with_profile(profile));
+        h.state().instance_id = Some(id.into());
+        let s = Supervisor::with_backend(ServiceConfig::default(), &RadioPluginHost::default(), h.clone());
+        let t = Instant::now();
+        s.boot();
+        s.tick(t);
+        assert_eq!(s.snapshot()["mode"], "concurrent");
+        assert_eq!(s.snapshot()["effectiveMode"], if supported { "concurrent" } else { "ondemand" });
+        assert_eq!(h.state().radio, supported);
+        assert!(s.lock().config.concurrent_opt_in_cards.is_empty());
+    }
+}
+
 #[test]
 fn only_concurrent_be200_and_be201_disable_awdl_rotation() {
     use crate::card_catalog::match_active;
@@ -457,20 +714,15 @@ fn rtl8851bu_disables_awdl_black_hole_rotation() {
     assert!(m.ops.iter().any(|op| op == "awdld -R"), "ops: {:?}", m.ops);
 }
 
+const MISSING_IPV6: &str = "WARN : no host interface, AWDL data will be dropped: \
+    cannot configure IPv6 on the adapter (error 1168)";
+
 /// awdld without IPv6 on awdl0: looked into once, and started again once mended (#504).
 #[cfg_attr(test, test)]
 fn awdl_ipv6_is_mended_once() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     boot(&s, &h, t);
-    let missing = || {
-        let mut m = h.state();
-        let generation = m.generation;
-        m.lines.push(Output {
-            generation,
-            radio: false,
-            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
-        })
-    };
+    let missing = || h.awdl_line(MISSING_IPV6);
     let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
     let started = count("awdld");
     missing();
@@ -492,14 +744,7 @@ fn late_ipv6_repair_relaunches_once() {
     let count = || h.state().ops.iter().filter(|o| *o == "awdld").count();
     let started = count();
     s.lock().rt.ipv6_retries = 1;
-    {
-        let mut m = h.state();
-        let generation = m.generation;
-        m.lines.push(Output {
-            generation, radio: false,
-            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
-        });
-    }
+    h.awdl_line(MISSING_IPV6);
     s.tick(t + sec(1));
     h.line("ready on channel 6");
     s.tick(t + sec(2));
@@ -514,20 +759,7 @@ fn awdl_ipv6_unknown_retries_with_backoff_and_resets_on_ready() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     h.state().ipv6_repair = Some(crate::awdl_ipv6::Ipv6::Unknown);
     boot(&s, &h, t);
-    let emit_awdl = |line: &str| {
-        let mut m = h.state();
-        let generation = m.generation;
-        m.lines.push(Output {
-            generation,
-            radio: false,
-            line: line.into(),
-        })
-    };
-    let missing = || {
-        emit_awdl(
-            "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)",
-        )
-    };
+    let missing = || h.awdl_line(MISSING_IPV6);
     let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
     let started = count("awdld");
 
@@ -561,7 +793,7 @@ fn awdl_ipv6_unknown_retries_with_backoff_and_resets_on_ready() {
     s.tick(t + sec(36));
     assert_eq!(count("awdld"), started + 2);
 
-    emit_awdl("14:03:04 INFO : host interface awdl0, index 47");
+    h.awdl_line("14:03:04 INFO : host interface awdl0, index 47");
     s.tick(t + sec(37));
     assert_eq!(s.lock().rt.ipv6_retries, 0);
     assert!(s.lock().rt.ipv6_retry_at.is_none());
@@ -580,15 +812,7 @@ fn awdl_ipv6_unknown_stops_after_budget_and_sets_detail() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     h.state().ipv6_repair = Some(crate::awdl_ipv6::Ipv6::Unknown);
     boot(&s, &h, t);
-    let missing = || {
-        let mut m = h.state();
-        let generation = m.generation;
-        m.lines.push(Output {
-            generation,
-            radio: false,
-            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
-        })
-    };
+    let missing = || h.awdl_line(MISSING_IPV6);
     let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
     let started = count("awdld");
 
@@ -633,15 +857,7 @@ fn awdl_ipv6_off_and_bound_do_not_retry() {
         let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
         h.state().ipv6_repair = Some(state);
         boot(&s, &h, t);
-        let missing = || {
-            let mut m = h.state();
-            let generation = m.generation;
-            m.lines.push(Output {
-                generation,
-                radio: false,
-                line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
-            })
-        };
+        let missing = || h.awdl_line(MISSING_IPV6);
         let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
         let started = count("awdld");
 
@@ -666,15 +882,7 @@ fn awdl_ipv6_pending_retry_is_cancelled_on_mode_off() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
     h.state().ipv6_repair = Some(crate::awdl_ipv6::Ipv6::Unknown);
     boot(&s, &h, t);
-    {
-        let mut m = h.state();
-        let generation = m.generation;
-        m.lines.push(Output {
-            generation,
-            radio: false,
-            line: "WARN : no host interface, AWDL data will be dropped: cannot configure IPv6 on the adapter (error 1168)".into(),
-        });
-    }
+    h.awdl_line(MISSING_IPV6);
     let count = |op: &str| h.state().ops.iter().filter(|o| *o == op).count();
     let started = count("awdld");
 
@@ -869,7 +1077,7 @@ fn mcp_channel_trial() {
     assert_eq!(s.snapshot()["pinChannel"],0);
     assert_eq!(s.snapshot()["radioTrial"]["on"],149);
     assert_eq!(s.lock().launch_config().pin_channel,149);
-    s.on_client_disconnect(17);
+    s.on_client_disconnect_at(17, t + sec(4));
     assert_eq!(s.lock().effective_pin(),0);
 }
 #[cfg(test)]
@@ -904,7 +1112,7 @@ fn unpinning_and_canceling_channel_trials_restore_automatic_selection() {
                 s.dispatch(17, &json!({"do":"radio-profile","card":card,"options":{"pinChannel":0}}), now);
             }
             "trial-stop" => { s.dispatch(17, &json!({"do":"radio-trial","stop":true}), now); }
-            "disconnect" => s.on_client_disconnect(17),
+            "disconnect" => s.on_client_disconnect_at(17, now),
             _ => {}
         }
         s.tick(now);
@@ -924,9 +1132,9 @@ fn mcp_radio_trial() {
         s.dispatch(17, &req, t + sec(3));
         assert_eq!(s.lock().launch_config().high_throughput, !baseline);
         assert_eq!(s.lock().config.high_throughput, baseline);
-        s.on_client_disconnect(18);
+        s.on_client_disconnect_at(18, t + sec(4));
         assert!(s.lock().trial.is_some());
-        if disconnect { s.on_client_disconnect(17); } else { s.tick(t + sec(124)); }
+        if disconnect { s.on_client_disconnect_at(17, t + sec(5)); } else { s.tick(t + sec(124)); }
         assert_eq!(s.lock().launch_config().high_throughput, baseline);
         assert!(s.lock().trial.is_none());
     }
@@ -1242,7 +1450,7 @@ fn commands() {
     );
     send(json!({"do":"panel-visible","on":true}));
     assert!(s.lock().visible_panels.contains(&1));
-    s.on_client_disconnect(1);
+    s.on_client_disconnect_at(1, t);
     assert!(s.lock().visible_panels.is_empty());
     send(json!({"do":"wifi-disconnect"}));
     s.tick(t);
@@ -1604,6 +1812,367 @@ fn sleep_and_wake() {
     s.tick(t + sec(1));
     assert!(!h.state().ops[quiet..].iter().any(|o| o == "kill"));
 }
+
+#[cfg_attr(test, test)]
+fn mtk_suspend_stops_dma_before_sleep_and_restores_before_launch() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    h.state().ops.clear();
+    let generation = s.lock().rt.generation;
+    s.suspend();
+    assert!(s.lock().rt.suspended);
+    assert_eq!(s.snapshot()["mode"], "concurrent");
+    assert_eq!(s.snapshot()["radio"], "off");
+    assert!(!h.state().radio);
+    assert!(h.state().proxy);
+    h.ordered(&["suspend-radio", "kill"]);
+    let ops = h.state().ops.clone();
+    assert!(!ops.iter().any(|op| matches!(op.as_str(), "vendor" | "restart" | "proxy")));
+    s.suspend();
+    s.dispatch(1, &json!({"do":"wake"}), t + sec(10));
+    s.tick(t + sec(11));
+    assert_eq!(h.state().ops, ops);
+    h.state().lines.push(Output { generation, radio: true, line: "ready on channel 6".into() });
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    s.tick(t + sec(52));
+    h.line("ready on channel 6");
+    s.tick(t + sec(53));
+    h.ordered(&["kill", "vendor", "restart", "proxy", "radio"]);
+    assert!(!s.lock().rt.suspended);
+    assert!(!s.lock().config.card_off_bus);
+    assert_eq!(s.snapshot()["radio"], "on");
+}
+
+#[cfg_attr(test, test)]
+fn failed_suspend_cleanup_survives_ready_wake_and_service_restart() {
+    for line in ["shutdown: DMA stop could not be verified", "shutdown: register proxy I/O failed (Windows error 31)"] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+        boot(&s, &h, t);
+        {
+            let mut m = h.state();
+            m.ops.clear();
+            m.stop_output = Some(Output { generation: m.generation, radio: true, line: line.into() });
+        }
+        s.suspend();
+        assert!(s.lock().config.card_off_bus);
+        assert!(h.state().saved_off_bus);
+        s.ingest_radio_line("ready on channel 6", t + sec(50));
+        s.woke(t + sec(50));
+        s.tick(t + sec(51));
+        assert!(s.lock().config.card_off_bus);
+        assert_eq!(s.snapshot()["radio"], "error");
+        assert!(!h.state().ops.iter().any(|op| matches!(op.as_str(), "vendor" | "restart" | "proxy" | "radio")));
+        let persisted = s.lock().config.clone();
+        let resumed = Supervisor::with_backend(persisted, &RadioPluginHost::default(), h.clone());
+        resumed.boot();
+        resumed.tick(t + sec(60));
+        assert!(resumed.lock().config.card_off_bus);
+        assert!(!h.state().ops.iter().any(|op| matches!(op.as_str(), "vendor" | "restart" | "proxy" | "radio")));
+    }
+}
+
+#[cfg_attr(test, test)]
+fn suspend_respects_pause_and_keeps_other_radio_backends_unchanged() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    s.suspend();
+    s.dispatch(1, &json!({"do":"mode","mode":"off"}), t + sec(10));
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    assert_eq!(s.snapshot()["mode"], "off");
+    assert!(!h.state().radio);
+    assert!(!h.state().proxy);
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let before = h.state().ops.clone();
+    s.suspend();
+    assert!(!s.lock().rt.suspended);
+    assert!(h.state().radio);
+    assert_eq!(h.state().ops, before);
+}
+
+#[cfg_attr(test, test)]
+fn sleep_recovers_off_bus_holds_only_for_other_backends() {
+    for chip in [ChipKind::Mt792x, ChipKind::Mt7925] {
+        let (s, h, t) = setup(ServiceConfig::default(), chip);
+        boot(&s, &h, t);
+        let mut state = s.lock();
+        state.rt.wanted = false;
+        state.rt.hold = true;
+        state.config.card_off_bus = true;
+        let epoch = state.rt.epoch;
+        drop(state);
+        h.state().ops.clear();
+        s.woke(t + sec(50));
+        s.tick(t + sec(51));
+        assert_eq!(s.lock().rt.epoch > epoch, chip == ChipKind::Mt7925);
+        assert_eq!(h.state().ops.iter().any(|op| op == "kill"), chip == ChipKind::Mt7925);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn suspend_waits_for_a_short_normal_tick_and_preserves_resume() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    let s = Arc::new(s);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    h.state().ops.clear();
+    h.state().on_output = Some(Box::new(move || {
+        entered_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }));
+    let polling = s.clone();
+    let tick = std::thread::spawn(move || polling.tick(t + sec(1)));
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let cancelling = s.clone();
+    let release = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !cancelling.lock().rt.suspended {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        release_tx.send(()).unwrap();
+    });
+    let start = Instant::now();
+    s.suspend();
+    tick.join().unwrap();
+    release.join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let budget = h.state().suspend_budget.unwrap();
+    assert!(budget > Duration::ZERO && budget < SUSPEND_BUDGET);
+    {
+        let state = s.lock();
+        assert!(state.rt.radio_cleanup_verified && state.rt.resume_after_suspend);
+        assert!(!state.config.card_off_bus && !state.rt.hold);
+    }
+    {
+        let hardware = h.state();
+        assert!(!hardware.radio && hardware.proxy);
+    }
+    h.ordered(&["suspend-radio", "kill"]);
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    s.tick(t + sec(52));
+    h.line("ready on channel 6");
+    s.tick(t + sec(53));
+    h.ordered(&["vendor", "restart", "proxy", "radio"]);
+    assert_eq!(s.snapshot()["radio"], "on");
+}
+
+#[cfg_attr(test, test)]
+fn suspend_cancels_launch_before_waiting_for_the_worker() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    let s = Arc::new(s);
+    let gate = s.worker.lock().unwrap();
+    let epoch = s.lock().rt.epoch;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pending = s.clone();
+    let callback = std::thread::spawn(move || { pending.suspend(); tx.send(()).unwrap(); });
+    let returned = rx.recv_timeout(Duration::from_secs(2)).is_ok();
+    drop(gate);
+    callback.join().unwrap();
+    assert!(returned, "power callback waited behind the worker");
+    assert!(s.lock().rt.epoch > epoch);
+    assert!(s.lock().config.card_off_bus);
+    assert!(h.state().radio, "unverified DMA process must be retained");
+    assert!(h.state().suspend_budget.is_none(), "a long worker must not receive an unbounded stop");
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    assert_eq!(s.snapshot()["radio"], "error");
+}
+
+#[cfg_attr(test, test)]
+fn suspend_during_firmware_or_bind_prevents_late_radio_launch() {
+    for binding in [false, true] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+        let s = Arc::new(s);
+        let pending = s.clone();
+        let on_cancel: Box<dyn FnOnce() + Send> = Box::new(move || pending.suspend());
+        if binding { h.state().on_bind = Some(on_cancel); }
+        else { h.state().on_firmware = Some(on_cancel); }
+        s.boot();
+        s.tick(t);
+        assert!(s.lock().rt.suspended);
+        assert!(!s.lock().config.card_off_bus, "binding alone does not create a DMA allocation");
+        assert_eq!(h.state().proxy, binding);
+        assert!(!h.state().radio);
+        assert!(!h.state().ops.iter().any(|op| op == "radio"));
+    }
+}
+
+#[cfg_attr(test, test)]
+fn sleep_during_clean_driver_handback_does_not_hold_dma_recovery() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    let traits = s.lock().traits();
+    let generation = s.lock().rt.generation;
+    let epoch = s.lock().rt.epoch;
+    assert_eq!(s.stop_radio(traits, generation, epoch), (true, false));
+    // The worker still owns the driver return, but no live DMA allocation remains.
+    let gate = s.worker.lock().unwrap();
+    s.suspend();
+    assert!(s.lock().rt.radio_cleanup_verified);
+    assert!(!s.lock().config.card_off_bus);
+    assert!(s.lock().rt.suspended);
+    assert!(!h.state().radio);
+    drop(gate);
+}
+
+#[cfg_attr(test, test)]
+fn empty_stop_cannot_verify_a_previous_failed_radio_cleanup() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    let traits = s.lock().traits();
+    let generation = s.lock().rt.generation;
+    let epoch = s.lock().rt.epoch;
+    h.state().dirty = true;
+    assert_eq!(s.stop_radio(traits, generation, epoch), (false, false));
+    assert!(!s.lock().rt.radio_cleanup_verified);
+    assert!(!h.state().radio);
+    assert_eq!(s.stop_radio(traits, generation, epoch), (true, false));
+    assert!(!s.lock().rt.radio_cleanup_verified);
+    let gate = s.worker.lock().unwrap();
+    s.suspend();
+    assert!(s.lock().config.card_off_bus);
+    assert!(s.lock().rt.hold);
+    drop(gate);
+}
+
+#[cfg_attr(test, test)]
+fn failed_or_cancelled_radio_spawn_does_not_create_a_cleanup_hold() {
+    for cancel in [false, true] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+        let s = Arc::new(s);
+        h.state().fail_radio = true;
+        if cancel {
+            let pending = s.clone();
+            h.state().on_radio = Some(Box::new(move || pending.suspend()));
+        }
+        s.boot();
+        s.tick(t);
+        assert!(s.lock().rt.radio_cleanup_verified);
+        assert!(!s.lock().config.card_off_bus);
+        assert!(!h.state().radio);
+        if cancel {
+            assert!(s.lock().rt.resume_after_suspend);
+            s.woke(t + sec(50));
+            s.tick(t + sec(51));
+            s.tick(t + sec(52));
+            h.line("ready on channel 6");
+            s.tick(t + sec(53));
+            assert!(h.state().radio);
+            assert!(!s.lock().config.card_off_bus);
+            assert_eq!(s.snapshot()["radio"], "on");
+        }
+    }
+}
+
+#[cfg_attr(test, test)]
+fn a_radio_created_after_sleep_cancellation_still_requires_cleanup() {
+    for woke_before_spawn in [false, true] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+        let s = Arc::new(s);
+        let pending = s.clone();
+        h.state().on_radio = Some(Box::new(move || {
+            pending.suspend();
+            if woke_before_spawn { pending.woke(t + sec(10)); }
+        }));
+        s.boot();
+        s.tick(t);
+        assert!(h.state().radio);
+        assert!(!s.lock().rt.radio_cleanup_verified);
+        assert!(s.lock().config.card_off_bus);
+        assert!(s.lock().rt.hold);
+        {
+            let state = s.lock();
+            assert!(!state.rt.resume_after_suspend && !state.rt.resume);
+        }
+        s.woke(t + sec(50));
+        s.tick(t + sec(51));
+        assert!(s.lock().config.card_off_bus);
+        assert_eq!(s.snapshot()["radio"], "error");
+    }
+}
+
+#[cfg_attr(test, test)]
+fn sleep_resumes_the_active_manual_network_without_enabling_auto_connect() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(), bssid: "11:22:33:44:55:66".into(),
+        channel: 161, passphrase: Some("password".into()), ..Default::default()
+    });
+    h.state().no_auto_saved = true;
+    boot(&s, &h, t);
+    h.line("event: wifi connected");
+    s.tick(t + sec(1));
+    assert!(!s.lock().rt.known.find("Home").unwrap().auto_connect);
+    s.suspend();
+    h.state().current = None;
+    h.state().wired = true;
+    h.state().ops.clear();
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    s.tick(t + sec(52));
+    let launch = h.state().last_launch.clone().unwrap();
+    assert!(launch.args.iter().any(|arg| arg == "--sta-config"));
+    assert_eq!(s.snapshot()["ssid"], "Home");
+    assert!(!s.lock().rt.known.find("Home").unwrap().auto_connect);
+    assert!(s.lock().rt.resume_network.is_none());
+}
+
+#[test]
+fn sleep_does_not_join_an_idle_saved_manual_network_with_ethernet() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    h.state().wired = true;
+    h.state().no_auto_saved = true;
+    boot(&s, &h, t);
+    s.suspend();
+    assert!(s.lock().rt.resume_network.is_none());
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    s.tick(t + sec(52));
+    assert!(!h.state().last_launch.as_ref().unwrap().args.iter().any(|arg| arg == "--sta-config"));
+    assert!(!s.lock().rt.known.find("Home").unwrap().auto_connect);
+}
+
+#[test]
+fn disconnect_during_sleep_cancels_the_previous_association() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home".into(), channel: 161, passphrase: Some("password".into()),
+        ..Default::default()
+    });
+    boot(&s, &h, t);
+    h.line("event: wifi connected");
+    s.tick(t + sec(1));
+    s.suspend();
+    s.dispatch(1, &json!({"do":"wifi-disconnect"}), t + sec(10));
+    assert!(s.lock().rt.resume_network.is_none());
+    h.state().current = None;
+    s.woke(t + sec(50));
+    s.tick(t + sec(51));
+    s.tick(t + sec(52));
+    assert!(!h.state().last_launch.as_ref().unwrap().args.iter().any(|arg| arg == "--sta-config"));
+}
+
+#[test]
+fn delayed_ready_cannot_release_a_cleanup_hold_in_the_same_batch() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Mt792x);
+    boot(&s, &h, t);
+    h.state().ops.clear();
+    h.line("shutdown: DMA stop could not be verified");
+    h.line("ready on channel 6");
+    s.woke(t + sec(10));
+    s.tick(t + sec(11));
+    s.tick(t + sec(12));
+    assert!(s.lock().config.card_off_bus);
+    assert!(h.state().saved_off_bus);
+    assert!(!h.state().ops.iter().any(|op| matches!(op.as_str(), "vendor" | "restart" | "proxy" | "radio")));
+}
 /// Sleep wiped the MT7922: the radio cannot reset it and the Windows driver fails
 /// with Code 10 until the device is restarted (#474).
 fn sleep_wipes_the_card() {
@@ -1655,6 +2224,8 @@ fn failed_vendor_start_never_claims_handback_or_reclaims_on_passive_wake() {
             assert_eq!(st.state, RadioState::Error);
             assert!(st.detail.contains("Code 10"));
             assert!(st.rt.hold && st.rt.retry_at.is_none());
+            assert!(!st.config.power_cycle_required.is_empty());
+            assert!(!h.state().saved_config.as_ref().unwrap().power_cycle_required.is_empty());
             assert!(!st.rt.vendor_returned);
             assert!(!wake_can_start(false, st.rt.hold, false, false, false));
             assert!(wake_can_start(true, st.rt.hold, false, false, false));
@@ -2671,7 +3242,7 @@ fn hold_radio_blocks_ondemand_wake_until_released_or_disconnected() {
     s.dispatch(9, &json!({"do":"hold-radio","on":true}), t + sec(2));
     s.tick(t + sec(2));
     assert!(!h.state().radio);
-    s.on_client_disconnect(9);
+    s.on_client_disconnect_at(9, t + sec(3));
     s.dispatch(7, &json!({"do":"wake"}), t + sec(3));
     s.tick(t + sec(3));
     assert!(h.state().radio);
@@ -3111,6 +3682,7 @@ fn mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield() {
     // Immediately after an air-drop yield (and while AirDrop traffic keeps last_use
     // fresh), the watchdog must NOT spam another scan on the next ticks.
     s.tick(t + sec(2));
+    h.unicast(0);
     s.tick(t + sec(25));
     assert!(
         !h.state().ops.iter().any(|o| o.starts_with("scan")),
@@ -3119,9 +3691,9 @@ fn mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield() {
     );
 
     // Keep AirDrop active across the 30 s window via unicast rx stats.
-    h.line("rx: 100 frames, 10 awdl, 5 addressed to us");
+    h.unicast(5);
     s.tick(t + sec(35));
-    h.line("rx: 200 frames, 20 awdl, 50 addressed to us");
+    h.unicast(50);
     s.tick(t + sec(40));
     assert!(
         !h.state().ops.iter().any(|o| o.starts_with("scan")),
@@ -3298,7 +3870,22 @@ fn mediatek_default_5ghz_and_auto_wifi_failure_stop() {
 }
 
 pub fn selftest() {
+    sleep_resumes_the_active_manual_network_without_enabling_auto_connect();
+    mtk_suspend_stops_dma_before_sleep_and_restores_before_launch();
+    failed_suspend_cleanup_survives_ready_wake_and_service_restart();
+    suspend_respects_pause_and_keeps_other_radio_backends_unchanged();
+    sleep_recovers_off_bus_holds_only_for_other_backends();
+    suspend_cancels_launch_before_waiting_for_the_worker();
+    suspend_waits_for_a_short_normal_tick_and_preserves_resume();
+    suspend_during_firmware_or_bind_prevents_late_radio_launch();
+    sleep_during_clean_driver_handback_does_not_hold_dma_recovery();
+    empty_stop_cannot_verify_a_previous_failed_radio_cleanup();
+    failed_or_cancelled_radio_spawn_does_not_create_a_cleanup_hold();
+    a_radio_created_after_sleep_cancellation_still_requires_cleanup();
     mediatek_default_5ghz_and_auto_wifi_failure_stop();
+    mt7921_rollout_requires_an_explicit_concurrent_selection();
+    mt7921_rollout_manual_selection_uses_the_current_card();
+    mt7921_rollout_does_not_change_other_boards();
     mt7925_skips_auto_scans_without_auto_connect_networks();
     mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
     ax201_sof_7a70_adaptive_width();
@@ -3498,4 +4085,89 @@ fn intel_9560_joins_wifi_concurrently_on_both_awdl_and_cross_channels() {
         assert_eq!(s.lock().effective_mode(), NetMode::Concurrent, "channel {channel}");
         assert_eq!(s.snapshot()["concurrentFallback"], "", "channel {channel}");
     }
+}
+
+#[test]
+fn guaxe54_automatic_peer_channel_skips_149_restarts_and_keeps_44_and_pins() {
+    let msi = crate::card_catalog::match_active(r"USB\VID_0DB0&PID_991D").unwrap();
+    let h = Arc::new(MockHardwareBackend::with_profile(msi.clone()));
+    h.state().no_auto_saved = true;
+    let s = Supervisor::with_backend(
+        ServiceConfig { mode: NetMode::Dedicated, country: "CN".into(), ..Default::default() },
+        &RadioPluginHost::default(),
+        h.clone(),
+    );
+    let t = Instant::now();
+    s.boot();
+    s.tick(t);
+    assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "6");
+    h.line("ready on channel 6");
+    s.tick(t + sec(1));
+    let launches = h.state().ops.iter().filter(|op| *op == "radio").count();
+
+    // Repeated peer channel 149 announcements across multiple idle windows must not restart or learn 149.
+    for i in 1..=4 {
+        let at = t + sec(i * 45);
+        h.line(r#"{"v":1,"event":"peer","channel":149,"country":"CN"}"#);
+        s.tick(at);
+        s.tick(at + sec(20));
+        assert_eq!(h.state().ops.iter().filter(|op| *op == "radio").count(), launches);
+        assert_eq!(s.snapshot()["channel"], 6);
+        assert_eq!(s.lock().config.peer_channel, 0);
+    }
+
+    // Start the move, but learn 44 only after this launch confirms it.
+    h.line(r#"{"v":1,"event":"peer","channel":44,"country":"CN"}"#);
+    s.tick(t + sec(240));
+    s.tick(t + sec(260));
+    assert_eq!(h.state().ops.iter().filter(|op| *op == "radio").count(), launches + 1);
+    assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "44");
+    assert_eq!(s.lock().config.peer_channel, 0);
+    h.line("ready on channel 44");
+    h.line("event: peer-channel 44");
+    s.tick(t + sec(261));
+    assert_eq!(s.lock().config.peer_channel, 0);
+    h.line(r#"{"event":"stats","awdl":3,"tx_done":1}"#);
+    s.tick(t + sec(262));
+    assert_eq!(s.lock().config.peer_channel, 44);
+
+    // Manual pin to 149 on GUAXE54 is still honored.
+    let hp = Arc::new(MockHardwareBackend::with_profile(msi));
+    hp.state().no_auto_saved = true;
+    let sp = Supervisor::with_backend(
+        ServiceConfig { mode: NetMode::Dedicated, country: "CN".into(), pin_channel: 149, ..Default::default() },
+        &RadioPluginHost::default(),
+        hp.clone(),
+    );
+    sp.boot();
+    sp.tick(t);
+    assert_eq!(hp.state().last_launch.as_ref().unwrap().args[0], "149");
+
+    // Other USB cards still move to and learn 149 automatically.
+    let tplink = crate::card_catalog::match_active(r"USB\VID_2357&PID_0150").unwrap();
+    let ht = Arc::new(MockHardwareBackend::with_profile(tplink));
+    ht.state().no_auto_saved = true;
+    let st = Supervisor::with_backend(
+        ServiceConfig { mode: NetMode::Dedicated, country: "CN".into(), ..Default::default() },
+        &RadioPluginHost::default(),
+        ht.clone(),
+    );
+    st.boot();
+    st.tick(t);
+    ht.line("ready on channel 6");
+    st.tick(t + sec(1));
+    let tp_launches = ht.state().ops.iter().filter(|op| *op == "radio").count();
+    ht.line(r#"{"v":1,"event":"peer","channel":149,"country":"CN"}"#);
+    st.tick(t + sec(20));
+    st.tick(t + sec(40));
+    assert_eq!(ht.state().ops.iter().filter(|op| *op == "radio").count(), tp_launches + 1);
+    assert_eq!(ht.state().last_launch.as_ref().unwrap().args[0], "149");
+    assert_eq!(st.lock().config.peer_channel, 0);
+    ht.line("ready on channel 149");
+    ht.line(r#"{"event":"stats","awdl":3,"tx_done":1}"#);
+    st.tick(t + sec(41));
+    assert_eq!(st.lock().config.peer_channel, 0);
+    ht.line("event: peer-channel 149");
+    st.tick(t + sec(42));
+    assert_eq!(st.lock().config.peer_channel, 149);
 }

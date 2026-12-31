@@ -81,6 +81,7 @@
       "family": "WCN7850 (FastConnect 7800)",
       "verifiedBoards": {
         "80001EAC": "WCN7850 (FastConnect 7800)",
+        "E0E617AA": "WCN7850 (FastConnect 7800)",
         "E0F7105B": "WCN7850 (FastConnect 7800)"
       }
     },
@@ -91,6 +92,10 @@
     "PCI:8086:06F0": {
       "backend": "iwxradio",
       "family": "AX201 / 9560 (Qu/QuZ)"
+    },
+    "PCI:8086:24FD": {
+      "backend": "iwmradio",
+      "family": "Wireless-AC 8265 (8000, experimental)"
     },
     "PCI:8086:2526": {
       "backend": "iwmradio",
@@ -207,12 +212,21 @@
       "family": "Realtek RTL8821CU (USB, experimental)",
       "mi": "02"
     },
+    "USB:0DB0:991D": {
+      "backend": "devourer",
+      "family": "MSI AXE5400 (RTL8852CU, experimental)"
+    },
     "USB:2357:0150": {
       "backend": "devourer",
       "family": "TP-Link RTL8832CU (USB)"
+    },
+    "USB:A69C:88DE": {
+      "backend": "aicradio",
+      "family": "AIC8800DC (USB, experimental)"
     }
   },
   "builds": {
+    "aicradio": "aic",
     "devourer": "rtl",
     "iwmradio": "iwm",
     "iwxradio": "intel",

@@ -9,9 +9,10 @@ $DriverSettings = @{
   PackageFiles = @('winawdl_regproxy.inf', 'winawdl_regproxy.dll')
   CertSubject  = 'CN=winairdrop driver signing (local test)'
   CertFile     = 'winairdrop-signing.cer'
-  # The cards the radio drives (iwxradio/src/cards.h): Qu/QuZ CNVi, AX200,
-  # AX210 family, the Bz AX203, experimental BE200/BE201 and the Ma AX211.
-  DeviceIds    = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '272B', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'A370', '2526')
+  # The cards the Intel radios drive: Qu/QuZ CNVi, AX200,
+  # AX210 family, the Bz AX203, experimental BE200/BE201, Ma AX211, and
+  # experimental 8000-family AC 8265.
+  DeviceIds    = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '272B', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40', 'A370', '2526', '24FD')
   # Experimental Realtek PCIe card: RTL8821CE. The regproxy INF already binds the
   # generic PCI\VEN_10EC&DEV_C821 hardware ID, so take-card/give-card find it too.
   RtlDeviceIds = @('C821')
@@ -30,8 +31,9 @@ $WinUsbSettings = @{
   CertSubject  = $DriverSettings.CertSubject
   CertFile     = $DriverSettings.CertFile
   # 'vendor:device' USB IDs the radio drives (TP-Link RTL8832CU, C8852C die;
-  # Realtek RTL8821CU, Jaguar2 C8821C whose Wi-Fi function is interface MI_02).
-  UsbIds       = @('2357:0150', '0BDA:C820', '0BDA:C811', '0BDA:B851')
+  # Realtek RTL8821CU/RTL8851BU whose Wi-Fi function is interface MI_02;
+  # Realtek RTL8811CU; MSI AXE5400; UGREEN AIC8800DC).
+  UsbIds       = @('2357:0150', '0DB0:991D', '0BDA:C820', '0BDA:C811', '0BDA:B851', 'A69C:88DE')
   TrustStores  = $DriverSettings.TrustStores
 }
 
@@ -51,16 +53,25 @@ function Get-PublishedWinUsbPackages {
     ForEach-Object { $_.DriverName }
 }
 
+function Test-IntelWifiCardId {
+  param([string]$InstanceId, [string]$FriendlyName)
+  if ($InstanceId -notmatch '^PCI\\VEN_8086&DEV_') { return $false }
+  $matched = $DriverSettings.DeviceIds | Where-Object {
+    if ($_ -eq 'A840') {
+      $InstanceId -match '^PCI\\VEN_8086&DEV_A840(?=&|\\|$)' -and $FriendlyName -notmatch '\bBE211\b'
+    } else {
+      $InstanceId -match "^PCI\\VEN_8086&DEV_$_(?=&|\\|$)"
+    }
+  }
+  return [bool]$matched
+}
+
 function Get-WifiCard {
   Get-PnpDevice -PresentOnly |
     Where-Object {
       $id = $_.InstanceId
       $name = $_.FriendlyName
-      $intel = $id -like 'PCI\VEN_8086&DEV_*' -and
-        ($DriverSettings.DeviceIds | Where-Object {
-          if ($_ -eq 'A840') { $id -match '^PCI\\VEN_8086&DEV_A840(?=&|\\|$)' -and $name -notmatch '\bBE211\b' }
-          else { $id -like "PCI\VEN_8086&DEV_$_*" }
-        })
+      $intel = Test-IntelWifiCardId -InstanceId $id -FriendlyName $name
       $realtek = $id -match '^PCI\\VEN_10EC&DEV_' -and
         ($DriverSettings.RtlDeviceIds | Where-Object { $id -match "^PCI\\VEN_10EC&DEV_$_(?=&|\\|$)" })
       $intel -or $realtek
@@ -182,6 +193,10 @@ function Test-OtherNetwork {
 
 if ($MyInvocation.InvocationName -ne '.' -and ($args -contains '-SelfTest')) {
   $fail = @()
+  $intel8265 = 'PCI\VEN_8086&DEV_24FD&SUBSYS_10108086&REV_78'
+  if (-not (Test-IntelWifiCardId -InstanceId $intel8265 -FriendlyName 'Intel(R) Dual Band Wireless-AC 8265')) { $fail += '24FD not matched' }
+  $badIntel8265 = 'PCI\VEN_8086&DEV_24FD0&SUBSYS_10108086&REV_78'
+  if (Test-IntelWifiCardId -InstanceId $badIntel8265 -FriendlyName 'Intel(R) Dual Band Wireless-AC 8265') { $fail += '24FD0 matched (5-digit device ID)' }
   $ok = 'PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00'
   if (-not ($DriverSettings.RtlDeviceIds | Where-Object { $ok -match "^PCI\\VEN_10EC&DEV_$_(?=&|\\|$)" })) { $fail += 'C821 not matched' }
   $bad = 'PCI\VEN_10EC&DEV_C8210&SUBSYS_C02417AA&REV_00'

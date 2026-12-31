@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Intel 9000-series (Wireless-AC 9560 / 8086:A370) user-mode radio bring-up engine.
+// Intel 8000/9000-series user-mode radio bring-up engine.
 #pragma once
 
 #include <array>
@@ -42,6 +42,7 @@ struct IwmAggStats {
 struct IwmOptions {
   std::string fw_path;                 /* CNVi 9560 (8086:A370) */
   std::string fw_path_9260;            /* discrete 9260 (8086:2526) */
+  std::string fw_path_8265;            /* 8000-family 8265 (8086:24FD), API 36 */
   uint32_t bt_coex = IWM_BT_COEX_WIFI; /* Wi-Fi first (matches iwx default; avoids 9560 LMAC 0x3706 on BLE bursts) */
   uint16_t edca_txop_us = 0;           /* Optional EDCA BE TXOP burst limit in us (0 = single MPDU per backoff) */
   bool verbose = true;
@@ -256,6 +257,7 @@ private:
   void arm_close_ops();
   void nic_config();
   bool nic_rx_mq_init();
+  bool nic_rx_legacy_init();
   bool nic_tx_init();
   bool nic_init();
 
@@ -285,6 +287,7 @@ private:
   int poll_once(const RxFn *on_rx);
   void handle_rx_slot(unsigned slot, const RxFn *on_rx);
   void handle_rx_mpdu(const uint8_t *payload, size_t payload_len, const RxFn *on_rx);
+  void handle_rx_mpdu_legacy(const uint8_t *payload, size_t payload_len, const RxFn *on_rx);
   bool wait_for(const std::function<bool()> &pred, unsigned timeout_ms);
 
   /* INIT calibration, NVM, PHY_DB, MVM setup */
@@ -390,6 +393,8 @@ private:
   std::array<DmaBuf, IWM_RX_MQ_RING_COUNT> _rx_bufs{};
   unsigned _rx_cur = 0;
   unsigned _last_rx_doorbell = 0;
+  iwm_rx_phy_info _last_rx_phy_info{};
+  bool _last_rx_phy_valid = false;
 
   /* Firmware runtime addresses (from ALIVE) */
   uint32_t _sched_base = 0;

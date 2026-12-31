@@ -288,27 +288,42 @@ public sealed partial class Supervisor
 
         if (peer.Channel is 44 or 149)
         {
-            var ch = peer.Channel.Value;
+            var requested = peer.Channel.Value;
+            int target;
+            bool learnable;
             int moveGen;
             lock (_lock)
             {
                 if (_cfg.PinChannel != 0 || generation != _launchGen) return;
-                if (ch == 149) Saw149(peer.Source);
+                if (requested == 149) Saw149(peer.Source);
                 if (_avoid5GHz) return;
-                if (_peerChannel != ch)
-                {
-                    _peerChannel = ch;
-                    _peerChannelSince = DateTime.UtcNow;
-                }
+                (target, learnable) = ResolveAutomaticPeerChannel(_profile, requested, _cfg.Country);
                 moveGen = ++_moveGen;
-                if (_channel == ch)
+                if (_channel == target)
                 {
-                    _cfg.PeerChannel = ch;
-                    SaveLearnedRadioSettings(peer.Source, _cfg.Save, Say);
+                    if (learnable)
+                    {
+                        if (_peerChannel != target)
+                        {
+                            _peerChannel = target;
+                            _peerChannelSince = DateTime.UtcNow;
+                        }
+                        _cfg.PeerChannel = target;
+                        SaveLearnedRadioSettings(peer.Source, _cfg.Save, Say);
+                    }
+                    else
+                    {
+                        _peerChannel = 0;
+                    }
                     return;
                 }
+                if (_peerChannel != target)
+                {
+                    _peerChannel = target;
+                    _peerChannelSince = DateTime.UtcNow;
+                }
             }
-            _ = Task.Run(() => MoveWhenIdle(ch, (moveGen, generation)));
+            _ = Task.Run(() => MoveWhenIdle(target, learnable, (moveGen, generation)));
         }
     }
 
