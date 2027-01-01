@@ -33,8 +33,12 @@ public sealed class QcaWcn7850Chip : IChipModule
         RestoreDriverOnFailedStart = true,
         PassiveChannelFallback = false,
     };
-    // WCN7850 runs 2SS VHT80 A-MPDU natively without AWDL HE80 (-H).
-    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
+    // WCN7850 runs 2SS VHT80 A-MPDU natively without AWDL HE80 (-H); concurrent Wi-Fi
+    // stations also support DataPlaneAccel (FIFO TAP writer thread) and StationWifi6 (HE80).
+    public RadioOptions Supported(AdapterProfile profile) =>
+        profile.Capabilities.SupportsConcurrentWifi
+            ? RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6
+            : RadioOptions.None;
     public int ChannelFor(int channel, string? country) => Mt7925Chip.SocialChannelFor(channel, country);
     public RadioStart Adapt(RadioStart s) => s with { Channel = ChannelFor(s.Channel, s.Country), Width = 80 };
     public IEnumerable<string> ChipArgs(RadioStart s)
@@ -43,6 +47,11 @@ public sealed class QcaWcn7850Chip : IChipModule
         {
             yield return "--country";
             yield return c;
+        }
+        if (s.Profile.Capabilities.SupportsConcurrentWifi && !string.IsNullOrEmpty(s.StaConf))
+        {
+            yield return "--sta-config";
+            yield return s.StaConf;
         }
         if (!string.IsNullOrEmpty(s.InstanceId))
         {

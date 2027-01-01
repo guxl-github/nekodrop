@@ -1,49 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Shared transport identity and plain-text diagnostics.
-pub mod report;
 pub mod radio;
-pub mod controls;
+pub mod report;
+use nekodrop_api::identity::login;
+pub use nekodrop_api::{controls, LIMIT};
 use std::{io, path::PathBuf};
 use windows_sys::Win32::{
     Foundation::*,
-    Security::*,
     System::{Pipes::*, Threading::*},
 };
 
-pub const LIMIT: u64 = 65536;
 pub fn plugin() -> io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name("nekodrop-mcp.exe"))
-}
-fn login(pid: u32) -> io::Result<(u32, i32)> {
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let mut token = std::ptr::null_mut();
-        let ok = OpenProcessToken(process, TOKEN_QUERY, &mut token);
-        CloseHandle(process);
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut info: TOKEN_STATISTICS = std::mem::zeroed();
-        let mut len = 0;
-        let ok = GetTokenInformation(
-            token,
-            TokenStatistics,
-            (&mut info as *mut TOKEN_STATISTICS).cast(),
-            std::mem::size_of_val(&info) as u32,
-            &mut len,
-        );
-        CloseHandle(token);
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok((
-            info.AuthenticationId.LowPart,
-            info.AuthenticationId.HighPart,
-        ))
-    }
 }
 pub fn endpoint() -> io::Result<String> {
     let (lo, hi) = login(std::process::id())?;

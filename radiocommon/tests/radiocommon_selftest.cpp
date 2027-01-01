@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "awdl_policy.h"
 #include "dma_runs.h"
 #include "proxy.h"
 #include "radiocommon/radio_json.h"
@@ -25,7 +26,10 @@ struct StationNegotiationTest final : StaDevice {
   StaParams params{};
   bool allow_gcmp = true, allow_tkip = false;
   unsigned installed = 0;
-  bool allow_gmac = false, host_bip = false;
+  bool allow_gmac = false, host_bip = false, allow_amsdu = false;
+  uint16_t rx_ba_max_win = 64, added_ba_win = 0;
+  bool sta_rx_amsdu_capable() const override { return allow_amsdu; }
+  uint16_t sta_rx_ba_max_window() const override { return rx_ba_max_win; }
   bool sta_host_bip() const override { return host_bip; }
   std::vector<uint8_t> pair192, group192, integrity192;
   bool sta_bip_gmac256() const override { return allow_gmac; }
@@ -60,7 +64,10 @@ struct StationNegotiationTest final : StaDevice {
     device_encrypt = encrypt;
     return 0;
   }
-  bool sta_add_rx_ba(unsigned, uint16_t, uint16_t) override { return false; }
+  bool sta_add_rx_ba(unsigned, uint16_t, uint16_t w) override {
+    added_ba_win = w;
+    return rx_ba_max_win > 64;
+  }
   bool sta_remove_rx_ba(unsigned) override { return false; }
   void sta_leave() override {}
   const StaParams &sta_params() const override { return params; }
@@ -628,6 +635,61 @@ struct StationNegotiationTest final : StaDevice {
     assert(!s.choose_akm().empty());
     beacon(4, 4, 1, 5, 192);
     assert(s.choose_akm().empty() && s._akm == Akm::EapSha256 && s.key_version() == 3);
+    check_he_rx_ba();
+  }
+
+  void check_he_rx_ba() {
+    const uint8_t own[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    const uint8_t ap[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+    auto make_req = [&](uint16_t win, uint8_t tok) {
+      std::vector<uint8_t> f(33, 0);
+      f[0] = 0xd0;
+      std::memcpy(f.data() + 4, own, 6);
+      std::memcpy(f.data() + 10, ap, 6);
+      std::memcpy(f.data() + 16, ap, 6);
+      f[24] = 3;
+      f[25] = 0;
+      f[26] = tok;
+      const uint16_t params = static_cast<uint16_t>(1u | (1u << 1) | ((win & 0x3ffu) << 6));
+      f[27] = static_cast<uint8_t>(params & 0xffu);
+      f[28] = static_cast<uint8_t>(params >> 8);
+      f[31] = 0x40;
+      return f;
+    };
+    allow_amsdu = true;
+    rx_ba_max_win = 256;
+    added_ba_win = 0;
+    WifiStation s(*this, [](const std::string &) {});
+    std::memcpy(s._addr.data(), own, 6);
+    std::memcpy(s._cfg.bssid, ap, 6);
+    s._cfg.block_ack = true;
+    s._state = WifiStation::State::Running;
+    auto req256 = make_req(256, 7);
+    RxFrame rx{};
+    rx.data = req256.data();
+    rx.len = req256.size();
+
+    s._he_active = true;
+    s.handle_mgmt(rx);
+    assert(added_ba_win == 256);
+    std::vector<uint8_t> ans;
+    assert(s.take_addba(ans) && ans.size() == awdl::kAddbaResponseLength);
+    const uint16_t he_params = static_cast<uint16_t>(ans[29] | (ans[30] << 8));
+    assert((he_params >> 6) == 256 && (he_params & 1u) == 1u);
+
+    /* Non-HE association clamps back to 64 even when device supports 256. */
+    added_ba_win = 0;
+    s._he_active = false;
+    auto req256_b = make_req(256, 8);
+    rx.data = req256_b.data();
+    s.handle_mgmt(rx);
+    assert(added_ba_win == 64);
+    assert(s.take_addba(ans) && ans.size() == awdl::kAddbaResponseLength);
+    const uint16_t ht_params = static_cast<uint16_t>(ans[29] | (ans[30] << 8));
+    assert((ht_params >> 6) == 64);
+    allow_amsdu = false;
+    rx_ba_max_win = 64;
+    std::puts("PASS: HE 256-frame RX Block Ack & A-MSDU negotiation gating");
   }
 };
 
@@ -1243,6 +1305,56 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
   assert(rf.resyncs() == 0);
 }
 
+void test_addba_he_window_policy() {
+  const uint8_t own[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  const uint8_t ap[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+  auto make_addba_req = [&](uint16_t win, uint8_t tok) {
+    std::vector<uint8_t> f(33, 0);
+    f[0] = 0xd0; /* Action */
+    std::memcpy(f.data() + 4, own, 6);
+    std::memcpy(f.data() + 10, ap, 6);
+    std::memcpy(f.data() + 16, ap, 6);
+    f[24] = 3; /* Block Ack */
+    f[25] = 0; /* ADDBA Request */
+    f[26] = tok;
+    const uint16_t params = static_cast<uint16_t>(1u /* amsdu */ | (1u << 1) /* immediate */ |
+                                                  (0u << 2) /* tid=0 */ | ((win & 0x3ffu) << 6));
+    f[27] = static_cast<uint8_t>(params & 0xffu);
+    f[28] = static_cast<uint8_t>(params >> 8);
+    f[31] = 0x40; /* ssn = 4 */
+    f[32] = 0x00;
+    return f;
+  };
+
+  /* Default (non-HE / AWDL): caps 256 -> 64 and treats 0 -> 64. */
+  {
+    awdl::AddbaRequest r{};
+    auto f256 = make_addba_req(256, 1);
+    assert(awdl::parse_addba_request(f256.data(), f256.size(), own, &r));
+    assert(r.window == 64 && r.amsdu && r.immediate && r.ssn == 4);
+    auto f0 = make_addba_req(0, 2);
+    assert(awdl::parse_addba_request(f0.data(), f0.size(), own, &r));
+    assert(r.window == 64);
+  }
+
+  /* HE STA (max_window = 256): accepts 256 & 128, clamps 512 -> 256, treats 0 -> 256. */
+  {
+    awdl::AddbaRequest r{};
+    auto f256 = make_addba_req(256, 3);
+    assert(awdl::parse_addba_request(f256.data(), f256.size(), own, &r, 256));
+    assert(r.window == 256 && r.amsdu);
+    auto f128 = make_addba_req(128, 4);
+    assert(awdl::parse_addba_request(f128.data(), f128.size(), own, &r, 256));
+    assert(r.window == 128);
+    auto f512 = make_addba_req(512, 5);
+    assert(awdl::parse_addba_request(f512.data(), f512.size(), own, &r, 256));
+    assert(r.window == 256);
+    auto f0 = make_addba_req(0, 6);
+    assert(awdl::parse_addba_request(f0.data(), f0.size(), own, &r, 256));
+    assert(r.window == 256);
+  }
+}
+
 } // namespace
 
 void test_wapi_certificate();
@@ -1256,6 +1368,7 @@ int main(int argc, char **argv) {
   test_sae_h2e();
   test_reorder_session_state();
   test_rx_ba_reorder_window_shift_and_invariants();
+  test_addba_he_window_policy();
   test_wifi_scan_policy();
   test_radio_json_events();
   test_radio_json_commands();

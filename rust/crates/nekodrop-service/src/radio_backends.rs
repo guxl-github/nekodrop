@@ -527,8 +527,15 @@ pub fn supported_options(profile: &AdapterProfile) -> RadioOptions {
         }
         ChipKind::Rtl8821 | ChipKind::Iwm | ChipKind::Aic8800Dc => RadioOptions::NONE,
         ChipKind::Rtl8821Usb | ChipKind::Rtl8851Usb => RadioOptions::HIGH_THROUGHPUT,
-        // WCN7850 runs 2SS VHT80 A-MPDU natively without AWDL HE80 (-H).
-        ChipKind::QcaWcn7850 => RadioOptions::NONE,
+        // WCN7850 runs 2SS VHT80 A-MPDU natively without AWDL HE80 (-H); concurrent Wi-Fi
+        // stations also support DataPlaneAccel (FIFO TAP writer thread) and StationWifi6 (HE80).
+        ChipKind::QcaWcn7850 => {
+            if caps.supports_concurrent_wifi {
+                RadioOptions::DATA_PLANE_ACCEL | RadioOptions::STATION_WIFI6
+            } else {
+                RadioOptions::NONE
+            }
+        }
         ChipKind::Plugin => {
             let mut opts = RadioOptions::NONE;
             if caps.supports_concurrent_wifi {
@@ -741,6 +748,12 @@ pub fn build_radio_launch_with_width(start: &RadioStart, width: i32) -> RadioLau
             if let Some(c) = adapted.firmware_country() {
                 args.push("--country".to_string());
                 args.push(c.to_string());
+            }
+            if adapted.profile.capabilities.supports_concurrent_wifi {
+                if let Some(sta) = &adapted.sta_conf {
+                    args.push("--sta-config".to_string());
+                    args.push(sta.clone());
+                }
             }
             if let Some(inst) = adapted.instance_id.as_deref().filter(|s| !s.is_empty()) {
                 args.push("--instance".to_string());
@@ -1849,6 +1862,66 @@ mod tests {
             if p.chip == ChipKind::Iwx {
                 assert_eq!(is_be201(&p) || sup.contains(RadioOptions::HIGH_THROUGHPUT), has("--he80"));
             }
+        }
+    }
+
+    #[test]
+    fn qca_wcn7850_concurrent_launch_plans() {
+        let qca_id = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\4&1";
+        let qca = match_active(qca_id).expect("verified WCN7850 board must be active");
+        assert!(qca.capabilities.supports_concurrent_wifi);
+        assert!(qca.capabilities.station_on_24ghz);
+        assert_eq!(
+            supported_options(&qca),
+            RadioOptions::DATA_PLANE_ACCEL | RadioOptions::STATION_WIFI6
+        );
+
+        let mut start = RadioStart::new(qca.clone(), 6);
+        start.country = "US".into();
+        start.sta_conf = Some(r"C:\run\sta.conf".into());
+        start.instance_id = Some(qca_id.into());
+        start.high_throughput = true;
+        let launch = build_radio_launch(&start);
+        assert_launch(
+            &launch,
+            "nekodrop-radio-qca.exe",
+            &[
+                "149",
+                "--width",
+                "80",
+                "--country",
+                "US",
+                "--sta-config",
+                r"C:\run\sta.conf",
+                "--instance",
+                qca_id,
+            ],
+        );
+        assert_eq!(launch.awdl_he80_override, Some(false));
+
+        let no_sta = plan(qca, 44, "ZZ", None, true, true, true, true, true, false);
+        assert_launch(&no_sta, "nekodrop-radio-qca.exe", &["44", "--width", "80"]);
+        assert_eq!(no_sta.awdl_he80_override, Some(false));
+
+        // E0F7105B and 80001EAC keep on-demand behavior and strip --sta-config.
+        for ondemand_id in [
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\4&1",
+        ] {
+            let od = match_active(ondemand_id).expect("verified on-demand WCN7850 board");
+            assert!(!od.capabilities.supports_concurrent_wifi, "{ondemand_id}");
+            assert_eq!(supported_options(&od), RadioOptions::NONE, "{ondemand_id}");
+            let mut s = RadioStart::new(od, 6);
+            s.country = "US".into();
+            s.sta_conf = Some(r"C:\run\sta.conf".into());
+            s.instance_id = Some(ondemand_id.into());
+            let od_launch = build_radio_launch(&s);
+            assert_launch(
+                &od_launch,
+                "nekodrop-radio-qca.exe",
+                &["149", "--width", "80", "--country", "US", "--instance", ondemand_id],
+            );
+            assert_eq!(od_launch.awdl_he80_override, Some(false));
         }
     }
 

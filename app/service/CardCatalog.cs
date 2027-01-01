@@ -128,6 +128,7 @@ public static class CardCatalog
     static readonly AdapterCapabilities Mt7927Caps = new(false, false, false, 0x200000, StationOn24GHz: false, SupportsHotMacRotation: false);
     static readonly AdapterCapabilities Rtw89Caps = new(false, false, false, 0x100000);
     static readonly AdapterCapabilities QcaWcn7850Caps = new(false, false, false, 0x200000);
+    static readonly AdapterCapabilities QcaWcn7850ConcurrentCaps = new(true, false, false, 0x200000);
     /* winawdl_radio (RTL8852 PCIe / RTL8832CU USB) does not reset outgoing BA /
      * reorder state on a second RADIO_LINK_SET_ADDRESS, so keep hot rotation off (-R). */
     static readonly AdapterCapabilities Rtl8852Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
@@ -143,8 +144,11 @@ public static class CardCatalog
     static readonly string[] MediaTekProviders = ["MediaTek"];
     // 5 GHz stations only. Other MT7921 revisions and the RZ608 stay on demand (#72).
     const string Mt7921ConcurrentId = @"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00";
+    // Only E0E617AA has concurrent WCN7850 hardware evidence; E0F7105B and 80001EAC stay on demand.
+    const string Wcn7850ConcurrentId = @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA";
     internal static string? ConcurrentOptInKey(string instanceId) =>
-        MatchesPrefixId(instanceId, Mt7921ConcurrentId) ? Mt7921ConcurrentId : null;
+        MatchesPrefixId(instanceId, Mt7921ConcurrentId) ? Mt7921ConcurrentId
+        : MatchesPrefixId(instanceId, Wcn7850ConcurrentId) ? Wcn7850ConcurrentId : null;
     static readonly AdapterCapabilities MtkRadioCaps = new(true, false, false, 0x100000, StationOn24GHz: false);
     static readonly AdapterCapabilities MtkRadioOnDemandCaps = new(false, false, false, 0x100000, StationOn24GHz: false);
     static readonly string[] MtkRadioProviders = ["MediaTek", "AMD"];
@@ -429,9 +433,13 @@ public static class CardCatalog
             if (MatchesPrefixId(instanceId, @"PCI\VEN_8086&DEV_E440&SUBSYS_00948086")) return Ax211Sc;
             if (bus == PciBus && vendor == "17CB" && device == "1107")
             {
-                return Wcn7850VerifiedSubsysId(instanceId) is not null
-                    ? AllProfiles.First(profile => profile.Chip == ChipKind.QcaWcn7850)
-                    : Wcn7850Unverified;
+                if (Wcn7850VerifiedSubsysId(instanceId) is not null)
+                {
+                    var qca = AllProfiles.First(profile => profile.Chip == ChipKind.QcaWcn7850);
+                    return MatchesPrefixId(instanceId, Wcn7850ConcurrentId)
+                        ? qca with { Capabilities = QcaWcn7850ConcurrentCaps } : qca;
+                }
+                return Wcn7850Unverified;
             }
             if (AllProfiles.FirstOrDefault(profile => profile.Bus == bus && profile.VendorId == vendor && profile.DeviceId == device) is { } builtin)
                 return MatchesPrefixId(instanceId, Mt7921ConcurrentId)
@@ -556,6 +564,8 @@ public static class CardCatalog
         var caps = chip == ChipKind.Mt7927 ? Mt7927Caps
                  : chip == ChipKind.Mt792x && (d is "7961" or "0608") &&
                    !MatchesPrefixId(instanceOrHardwareId, Mt7921ConcurrentId) ? MtkRadioOnDemandCaps
+                 : chip == ChipKind.QcaWcn7850 &&
+                   MatchesPrefixId(instanceOrHardwareId, Wcn7850ConcurrentId) ? QcaWcn7850ConcurrentCaps
                  : m.Capabilities;
         var vendorName = m.VendorName != "" ? m.VendorName : v switch { "8086" => "Intel", "14C3" => "MediaTek", "17CB" => "Qualcomm", _ => "Realtek" };
         var (inf, service) = bus == UsbBus ? (UsbProxyInf, UsbProxyService) : (ProxyInf, ProxyService);
@@ -918,7 +928,8 @@ public static class CardCatalog
         Check(mr89 is { Chip: ChipKind.Rtw89, RadioFamily: null }, "manual rtl8922ae profile");
         Check(ManualProfile(@"PCI\VEN_10EC&DEV_C852", "rtl8922ae") is null, "manual rtl8922ae rejects other Realtek device IDs");
 
-        // Built-in Qualcomm WCN7850 (17CB:1107): active, Qualcomm backend, on-demand 5 GHz VHT80, 2 MiB BAR0.
+        // Built-in Qualcomm WCN7850 (17CB:1107): E0F7105B and 80001EAC keep on-demand 5 GHz VHT80
+        // AWDL, while E0E617AA adds per-board opt-in concurrent 2.4/5 GHz STA support; 2 MiB BAR0.
         const string qcaId = "PCI\\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\\4&1";
         var qca = MatchActive(qcaId);
         if (qca is null) fail.Add("17CB:1107 is not active");
@@ -931,14 +942,16 @@ public static class CardCatalog
                   $"17CB:1107 vendor {qca.VendorName} family {qca.FamilyName} backend {qca.Chip}");
             Check(!qca.Capabilities.SupportsConcurrentWifi && !qca.Capabilities.SupportsFastSend &&
                   !qca.Capabilities.SupportsAggregate && qca.Capabilities.MinBarBytes == 0x200000,
-                  $"17CB:1107 capabilities {qca.Capabilities}");
-            Check(EffectiveMode(NetMode.Concurrent, qca.Capabilities) == NetMode.OnDemand, "17CB:1107 Concurrent not forced to OnDemand");
-            Check(SupportedOptions(qca) == RadioOptions.None, "17CB:1107 supported options");
+                  $"17CB:1107 E0F7105B capabilities {qca.Capabilities}");
+            Check(EffectiveMode(NetMode.Concurrent, qca.Capabilities) == NetMode.OnDemand,
+                  "17CB:1107 E0F7105B Concurrent must stay OnDemand");
+            Check(SupportedOptions(qca) == RadioOptions.None, "17CB:1107 E0F7105B supported options");
+            Check(ConcurrentOptInKey(qcaId) is null, "17CB:1107 E0F7105B must not have concurrent opt-in key");
             Check(IsVendorProviderMatch(qca, "Qualcomm Technologies, Inc."), "17CB:1107 Qualcomm provider not matched");
             Check(!IsVendorProviderMatch(qca, "winairdrop project"), "proxy provider matched as Qualcomm's");
             Check(SameLaunch(BuildRadioLaunch(qca, 6, "US", @"C:\run\sta.conf", true, true, true, true, highThroughput: true),
                              "nekodrop-radio-qca.exe", "149", "--width", "80", "--country", "US"),
-                  "QcaWcn7850 ch 6 US maps to 5 GHz social ch 149 @ 80 MHz");
+                  "QcaWcn7850 E0F7105B ch 6 US maps to 5 GHz social ch 149 @ 80 MHz and strips --sta-config");
             Check(SameLaunch(BuildRadioLaunch(qca, 6, "JP", null, false, false),
                              "nekodrop-radio-qca.exe", "44", "--width", "80", "--country", "JP"),
                   "QcaWcn7850 ch 6 JP maps to 5 GHz social ch 44 @ 80 MHz");
@@ -951,20 +964,42 @@ public static class CardCatalog
             Check(BuildRadioLaunch(qca, 44, "US", null, true, false, highThroughput: true).AwdlHe80Override is false,
                   "QcaWcn7850 must not advertise HE80");
         }
-        Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B", "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
-              "manual wcn7850 verified board profile");
+        var manualQca = ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B", "wcn7850");
+        Check(manualQca is { Chip: ChipKind.QcaWcn7850, RadioFamily: null } &&
+              !manualQca.Capabilities.SupportsConcurrentWifi,
+              "manual wcn7850 E0F7105B board keeps on-demand profile");
         const string qca1Eac = @"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC";
         Check(qca is not null && MatchActive(qca1Eac + @"&REV_01\4&1") == qca, "17CB:1107 board 80001EAC not taken");
-        Check(ManualProfile(qca1Eac, "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
-              "manual wcn7850 board 80001EAC profile");
+        var manual1Eac = ManualProfile(qca1Eac, "wcn7850");
+        Check(manual1Eac is { Chip: ChipKind.QcaWcn7850, RadioFamily: null } &&
+              !manual1Eac.Capabilities.SupportsConcurrentWifi,
+              "manual wcn7850 board 80001EAC keeps on-demand profile");
+        Check(ConcurrentOptInKey(qca1Eac + @"&REV_01\4&1") is null, "80001EAC must not have concurrent opt-in key");
         Check(Wcn7850VerifiedSubsysId(qca1Eac + @"&REV_01\4&1") == qca1Eac, "80001EAC must keep its own binding ID");
         Check(MatchActive(@"PCI\VEN_17CB&DEV_1107&SUBSYS_80011EAC&REV_01\4&1") is null, "sibling board 80011EAC must not be taken");
         const string qca17Aa = @"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA";
-        Check(qca is not null && MatchActive(qca17Aa + @"&REV_01\4&1") == qca, "17CB:1107 board E0E617AA not taken");
-        Check(ManualProfile(qca17Aa, "wcn7850") is { Chip: ChipKind.QcaWcn7850, RadioFamily: null },
-              "manual wcn7850 board E0E617AA profile");
+        var qcaConcurrent = MatchActive(qca17Aa + @"&REV_01\4&1");
+        Check(qca is not null && qcaConcurrent == (qca with { Capabilities = QcaWcn7850ConcurrentCaps }),
+              "17CB:1107 board E0E617AA must enable per-board concurrent capabilities");
+        if (qcaConcurrent is not null)
+        {
+            Check(qcaConcurrent.Capabilities.SupportsConcurrentWifi &&
+                  EffectiveMode(NetMode.Concurrent, qcaConcurrent.Capabilities) == NetMode.Concurrent,
+                  "17CB:1107 E0E617AA Concurrent must stay Concurrent");
+            Check(SupportedOptions(qcaConcurrent) == (RadioOptions.DataPlaneAccel | RadioOptions.StationWifi6),
+                  "17CB:1107 E0E617AA supported options");
+            Check(SameLaunch(BuildRadioLaunch(qcaConcurrent, 6, "US", @"C:\run\sta.conf", true, true, true, true, highThroughput: true),
+                             "nekodrop-radio-qca.exe", "149", "--width", "80", "--country", "US", "--sta-config", @"C:\run\sta.conf"),
+                  "QcaWcn7850 E0E617AA forwards --sta-config");
+        }
+        var manual17Aa = ManualProfile(qca17Aa, "wcn7850");
+        Check(manual17Aa is { Chip: ChipKind.QcaWcn7850, RadioFamily: null } &&
+              manual17Aa.Capabilities == QcaWcn7850ConcurrentCaps,
+              "manual wcn7850 board E0E617AA enables concurrent profile");
+        Check(ConcurrentOptInKey(qca17Aa + @"&REV_01\4&1") == qca17Aa, "E0E617AA must require explicit concurrent opt-in");
         Check(Wcn7850VerifiedSubsysId(qca17Aa + @"&REV_01\4&1") == qca17Aa, "E0E617AA must keep its own binding ID");
         Check(MatchActive(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01\4&1") is null, "sibling board E0E717AA must not be taken");
+        Check(ConcurrentOptInKey(@"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01\4&1") is null, "sibling board E0E717AA must not opt in");
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107", "wcn7850") is null,
               "manual wcn7850 rejects bare 17CB:1107 without verified subsystem");
         Check(ManualProfile(@"PCI\VEN_17CB&DEV_1107&SUBSYS_12341028", "wcn7850") is null,

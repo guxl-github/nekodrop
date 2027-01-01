@@ -102,13 +102,20 @@ pub enum IncomingDecision {
     Drop,
 }
 
+#[derive(Default)]
+struct WorkerState {
+    sink: Option<Arc<dyn WorkerSink>>,
+    // Only the latest change since the host read its config matters at startup.
+    pending_locale: Option<String>,
+}
+
 pub struct PluginBridgeEngine {
     pub manifest: PluginManifest,
     pub directory: PathBuf,
     peer_prefix: String,
     request_prefix: String,
     denied: Mutex<HashSet<String>>,
-    worker: Mutex<Option<Arc<dyn WorkerSink>>>,
+    worker: Mutex<WorkerState>,
     network: Mutex<(String, u8)>,
     radio_yield: Mutex<bool>,
     last_service_state: Mutex<Option<Value>>,
@@ -126,7 +133,7 @@ impl PluginBridgeEngine {
             peer_prefix,
             request_prefix,
             denied: Mutex::new(HashSet::new()),
-            worker: Mutex::new(None),
+            worker: Mutex::default(),
             network: Mutex::new((String::new(), 0)),
             radio_yield: Mutex::new(false),
             last_service_state: Mutex::new(None),
@@ -178,7 +185,14 @@ impl PluginBridgeEngine {
 
     pub fn attach_worker(&self, sink: Arc<dyn WorkerSink>, address: &str, prefix: u8) {
         *self.network.lock().unwrap() = (address.to_string(), prefix);
-        *self.worker.lock().unwrap() = Some(sink);
+        {
+            // Serialize replay with live updates so an older locale cannot arrive last.
+            let mut worker = self.worker.lock().unwrap();
+            if let Some(locale) = worker.pending_locale.take() {
+                self.send_locale(sink.as_ref(), &locale);
+            }
+            worker.sink = Some(sink);
+        }
         if (self.allows(permissions::BLUETOOTH) || (self.manifest.api >= 3 && self.manifest.has_capability(capabilities::RADIO_YIELD)))
             && *self.radio_yield.lock().unwrap()
         {
@@ -192,7 +206,7 @@ impl PluginBridgeEngine {
     }
 
     pub fn detach_worker(&self) {
-        if let Some(w) = self.worker.lock().unwrap().take() {
+        if let Some(w) = self.worker.lock().unwrap().sink.take() {
             let _ = w.write_line(r#"{"do":"quit"}"#);
             w.stop();
         }
@@ -217,6 +231,26 @@ impl PluginBridgeEngine {
         *self.radio_yield.lock().unwrap() = on;
         if self.allows(permissions::BLUETOOTH) || (self.manifest.api >= 3 && self.manifest.has_capability(capabilities::RADIO_YIELD)) {
             self.post_command(&json!({"do": "radio_yield", "on": on}));
+        }
+    }
+
+    pub fn has_ui(&self) -> bool {
+        self.manifest.api >= 3
+            && (self.allows(permissions::UI_BAR) || self.allows(permissions::UI_MENU))
+    }
+
+    pub fn notify_locale(&self, locale: &str) {
+        let mut worker = self.worker.lock().unwrap();
+        if let Some(sink) = &worker.sink {
+            self.send_locale(sink.as_ref(), locale);
+        } else {
+            worker.pending_locale = Some(locale.to_owned());
+        }
+    }
+
+    fn send_locale(&self, sink: &dyn WorkerSink, locale: &str) {
+        if self.has_ui() && sink.is_alive() {
+            sink.write_line(&json!({"do": "locale", "locale": locale}).to_string());
         }
     }
 
@@ -269,7 +303,7 @@ impl PluginBridgeEngine {
 
     pub fn post_command(&self, cmd: &Value) -> bool {
         let guard = self.worker.lock().unwrap();
-        let Some(w) = guard.as_ref() else {
+        let Some(w) = guard.sink.as_ref() else {
             return false;
         };
         if !w.is_alive() {
@@ -484,6 +518,75 @@ mod tests {
         }"#;
         let manifest = PluginManifest::parse(json, false).unwrap();
         PluginBridgeEngine::new(manifest, PathBuf::from("."))
+    }
+
+    #[test]
+    fn locale_changes_during_startup_reach_the_worker_in_order() {
+        let mut engine = test_engine();
+        engine.manifest.permissions.push(permissions::UI_BAR.into());
+        // The host already sent config, but the worker has not signalled ready.
+        engine.notify_locale("fr");
+        engine.notify_locale("en");
+        let worker = Arc::new(MemWorker::new());
+        engine.attach_worker(worker.clone(), "", 0);
+        engine.notify_locale("zh-Hant");
+        let messages: Vec<Value> = worker
+            .lines()
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            messages,
+            vec![
+                json!({"do":"locale","locale":"en"}),
+                json!({"do":"locale","locale":"zh-Hant"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn delivered_locale_is_not_replayed_on_restart() {
+        let mut engine = test_engine();
+        engine.manifest.permissions.push(permissions::UI_BAR.into());
+        engine.notify_locale("en");
+        engine.attach_worker(Arc::new(MemWorker::new()), "", 0);
+        engine.detach_worker();
+        let restarted = Arc::new(MemWorker::new());
+        engine.attach_worker(restarted.clone(), "", 0);
+        assert!(restarted.lines().is_empty());
+    }
+
+    #[test]
+    fn pending_locale_respects_permissions_at_attach() {
+        let mut engine = test_engine();
+        engine.manifest.permissions.push(permissions::UI_MENU.into());
+        engine.notify_locale("fr");
+        engine.set_permission_denied(permissions::UI_MENU, true);
+        let worker = Arc::new(MemWorker::new());
+        engine.attach_worker(worker.clone(), "", 0);
+        assert!(worker.lines().is_empty());
+    }
+
+    #[test]
+    fn locale_updates_only_reach_v3_ui_plugins() {
+        let mut engine = test_engine();
+        let worker = Arc::new(MemWorker::new());
+        engine.attach_worker(worker.clone(), "", 0);
+        engine.notify_locale("fr");
+        engine.manifest.permissions.push(permissions::UI_BAR.into());
+        engine.notify_locale("en");
+        engine.set_permission_denied(permissions::UI_BAR, true);
+        engine.notify_locale("zh");
+        engine.manifest.permissions.push(permissions::UI_MENU.into());
+        engine.notify_locale("zh-Hant");
+        engine.manifest.api = 2;
+        engine.notify_locale("ja");
+        let messages: Vec<Value> = worker.lines().iter()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(messages, vec![
+            json!({"do":"locale","locale":"en"}),
+            json!({"do":"locale","locale":"zh-Hant"}),
+        ]);
     }
 
     #[test]

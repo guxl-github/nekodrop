@@ -196,7 +196,7 @@
 | **Intel** | `iwmradio` | AC 8265 · 8000 family<br><sub>8086:24FD</sub> | 按需 🧪 | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>實驗性：尚未在實體 8265 上驗證啟動、雙向傳輸或還卡。</sub> |
 | **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0F7105B</sub> | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#670](https://github.com/zheznanohana/nekodrop/issues/670)</sub> |
 | **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · 80001EAC</sub> | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#743](https://github.com/zheznanohana/nekodrop/issues/743)</sub> |
-| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0E617AA</sub> | 按需 | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
+| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0E617AA</sub> | 同時 / 按需 🧪 | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
 
 **[網卡等級與實測依據 ↗](https://nekodrop.studiozhe.com/cards/?lang=zh-Hant)** · 已支援 / 適配中 / 暫不支援 · 2026-12-26
 <!-- cards:end -->

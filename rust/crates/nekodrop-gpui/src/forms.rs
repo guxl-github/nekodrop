@@ -41,7 +41,7 @@ fn adjust_break(line: &str, boundary: usize) -> usize {
 }
 
 pub fn wrap_hint(cx: &App, text: String, width: f32) -> String {
-    if thai::has_thai(&text) { return thai::wrap(cx, text, width, 12.); }
+    if thai::needs_wrap(&text) { return thai::wrap(cx, text, width, 12.); }
     if !text.contains(|c| CLOSING.contains(c)) { return text; }
     let mut wrapper = cx.text_system().line_wrapper(font(ui_face()), px(12.));
     let mut out = String::with_capacity(text.len());
@@ -81,7 +81,8 @@ pub fn note(x: f32, y: f32, width: f32, h: f32, text: String) -> Div {
         .text_size(px(12.))
         .line_height(px(17.))
         .text_color(rgb(SUB))
-        .child(text)
+        .when(rtl(), |d| d.text_right())
+        .child(display_line(text.into()))
 }
 pub fn rule(x: f32, y: f32) -> Div {
     at(x, y, END - x, 1.).bg(rgb(EDGE)).opacity(0.72)

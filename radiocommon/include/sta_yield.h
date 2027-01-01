@@ -118,6 +118,21 @@ private:
   uint64_t _busy_us = 0;
 };
 
+// AP activity alone does not mean the station yielded (#888). Announce a
+// shortened burst once per busy period, not once per scheduled AP visit.
+struct BusyNotice {
+  bool announced = false;
+
+  // Match the applied busy profile, not just a decrease relative to the
+  // default: a 15 s BA hold also looks short against --sta-yield-hold (120 s).
+  bool begin(bool eligible, bool busy, bool yielded, uint64_t applied_us, uint64_t busy_us) {
+    if (!eligible || !busy) announced = false;
+    if (announced || !eligible || !busy || !yielded || applied_us != busy_us) return false;
+    announced = true;
+    return true;
+  }
+};
+
 enum class Action { None, Pause, Resume };
 enum class Why { None, Busy, Idle, Visit, Ineligible };
 

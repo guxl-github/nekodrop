@@ -439,6 +439,8 @@ mod tests {
     fn mtk_io_and_cleanup_faults_require_recovery_without_claiming_off_bus() {
         for (line, expected) in [
             ("bring-up failed: register proxy I/O failed (Windows error 31)", "register_io"),
+            ("bring-up failed: register proxy I/O failed: register mapping is unreadable (L1=0xffffffff)", "register_io"),
+            ("bring-up failed: register proxy I/O failed: invalid WFSYS reset register 0xdeadfeed", "register_io"),
             ("shutdown: could not clear emergency close operations (Windows error 31)", "shutdown_cleanup"),
             ("shutdown: DMA stop could not be verified", "shutdown_cleanup"),
             ("bring-up failed: could not register emergency close operations (Windows error 31)", "shutdown_cleanup"),

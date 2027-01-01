@@ -52,6 +52,7 @@ struct Sim {
     no_card: bool,
     native_inf: Option<String>,
     manual_instances: HashMap<String, String>,
+    manual_profiles: HashMap<String, AdapterProfile>,
     no_auto_saved: bool,
     wired: bool,
     ipv6_repair: Option<crate::awdl_ipv6::Ipv6>,
@@ -168,25 +169,32 @@ impl HardwareBackend for MockHardwareBackend {
         if self.state().no_card {
             return None;
         }
-        let (proxy, failed, instance_id, native_inf, provider) = {
+        let (proxy, failed, instance_id, native_inf, provider, profile) = {
             let m = self.state();
+            let inst = m.instance_id.clone().unwrap_or_else(|| "PCI\\mock".into());
+            let prof = m
+                .manual_profiles
+                .get(&inst)
+                .cloned()
+                .unwrap_or_else(|| self.profile.clone());
             (
                 m.proxy,
                 !m.proxy && m.code10 > 0,
-                m.instance_id.clone().unwrap_or_else(|| "PCI\\mock".into()),
+                inst,
                 m.native_inf.clone().unwrap_or_else(|| "vendor.inf".into()),
                 m.native_provider.clone().unwrap_or_else(|| "vendor".into()),
+                prof,
             )
         };
         Some(CardInfo {
             instance_id,
-            hardware_id: self.profile.hardware_id(),
-            profile: self.profile.clone(),
+            hardware_id: profile.hardware_id(),
             service: if proxy {
-                self.profile.proxy_service.clone()
+                profile.proxy_service.clone()
             } else {
                 "vendor".into()
             },
+            profile,
             inf_path: if proxy { "proxy.inf".into() } else { native_inf },
             provider,
             network_interface_id: Some(Uuid::nil()),
@@ -637,7 +645,9 @@ fn mt7921_rollout_manual_selection_uses_the_current_card() {
 fn mt7921_rollout_does_not_change_other_boards() {
     for id in [r"PCI\VEN_8086&DEV_2723", r"PCI\VEN_14C3&DEV_7922",
         r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_01",
-        r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00", r"PCI\VEN_14C3&DEV_0608"] {
+        r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00", r"PCI\VEN_14C3&DEV_0608",
+        r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\TEST",
+        r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\TEST"] {
         let profile = crate::card_catalog::match_active(id).unwrap();
         let supported = profile.capabilities.supports_concurrent_wifi;
         let h = Arc::new(MockHardwareBackend::with_profile(profile));
@@ -648,8 +658,209 @@ fn mt7921_rollout_does_not_change_other_boards() {
         s.tick(t);
         assert_eq!(s.snapshot()["mode"], "concurrent");
         assert_eq!(s.snapshot()["effectiveMode"], if supported { "concurrent" } else { "ondemand" });
+        assert_eq!(s.snapshot()["concurrentSupported"], supported);
         assert_eq!(h.state().radio, supported);
         assert!(s.lock().config.concurrent_opt_in_cards.is_empty());
+    }
+}
+
+#[cfg_attr(test, test)]
+fn wcn7850_e0e617aa_rollout_requires_an_explicit_concurrent_selection() {
+    let id = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\TEST";
+    for cfg in [
+        ServiceConfig::default(),
+        serde_json::from_str::<ServiceConfig>(
+            r#"{"mode":"Concurrent","keepWindowsMac":false,"idleSeconds":47}"#,
+        )
+        .unwrap(),
+    ] {
+        let h = Arc::new(MockHardwareBackend::with_profile(
+            crate::card_catalog::match_active(id).unwrap(),
+        ));
+        h.state().instance_id = Some(id.into());
+        h.state().current = Some(WlanNetwork {
+            ssid: "Home".into(),
+            channel: 36,
+            passphrase: Some("password".into()),
+            ..Default::default()
+        });
+        let keep_mac = cfg.keep_windows_mac;
+        let idle = cfg.idle_seconds;
+        let s = Supervisor::with_backend(cfg, &RadioPluginHost::default(), h.clone());
+        let t = Instant::now();
+        s.boot();
+        s.tick(t);
+        assert_eq!(s.snapshot()["mode"], "ondemand");
+        assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+        assert_eq!(s.snapshot()["concurrentSupported"], true);
+        {
+            let state = h.state();
+            assert!(!state.proxy && !state.radio);
+        }
+        assert!(
+            !h.state()
+                .ops
+                .iter()
+                .any(|op| matches!(op.as_str(), "proxy" | "radio" | "restart"))
+        );
+        let saved = h.state().saved_config.clone().unwrap();
+        assert_eq!(saved.mode, NetMode::OnDemand);
+        assert!(saved.concurrent_opt_in_cards.is_empty());
+        assert_eq!(saved.keep_windows_mac, keep_mac);
+        assert_eq!(saved.idle_seconds, idle);
+
+        // Explicit Concurrent selection enables the board and launches with --sta-config.
+        s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(1));
+        s.tick(t + sec(2));
+        h.line("ready on channel 149");
+        h.line("event: wifi connected");
+        s.tick(t + sec(3));
+        assert_eq!(s.snapshot()["effectiveMode"], "concurrent");
+        assert!(h.state().radio);
+        assert!(
+            h.state()
+                .last_launch
+                .as_ref()
+                .unwrap()
+                .args
+                .iter()
+                .any(|arg| arg == "--sta-config")
+        );
+        let enabled = h.state().saved_config.clone().unwrap();
+        assert!(enabled.concurrent_allowed(id));
+        assert_eq!(enabled.concurrent_opt_in_cards.len(), 1);
+
+        // Switching back to OnDemand revokes the opt-in.
+        s.dispatch(1, &json!({"do":"mode","mode":"ondemand"}), t + sec(4));
+        s.tick(t + sec(5));
+        assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+        {
+            let state = h.state();
+            assert!(!state.proxy && !state.radio);
+        }
+        assert!(s.lock().config.concurrent_opt_in_cards.is_empty());
+
+        // Restart honors the saved explicit opt-in and boots straight into Concurrent.
+        let restarted = Supervisor::with_backend(enabled, &RadioPluginHost::default(), h.clone());
+        restarted.boot();
+        restarted.tick(t + sec(6));
+        assert_eq!(restarted.snapshot()["mode"], "concurrent");
+        assert_eq!(restarted.snapshot()["effectiveMode"], "concurrent");
+        assert!(h.state().radio);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn wcn7850_e0e617aa_rollout_manual_selection_and_restart() {
+    let id = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\TEST";
+    let other = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\OTHER";
+    let eac = r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01\OTHER2";
+    let h = Arc::new(MockHardwareBackend::with_profile(
+        crate::card_catalog::match_active(other).unwrap(),
+    ));
+    {
+        let mut m = h.state();
+        m.instance_id = Some(other.into());
+        m.manual_instances.insert(id.into(), id.into());
+        m.manual_instances.insert(other.into(), other.into());
+        m.manual_instances.insert(eac.into(), eac.into());
+        m.manual_profiles
+            .insert(id.into(), crate::card_catalog::manual_profile(id, "wcn7850").unwrap());
+        m.manual_profiles
+            .insert(other.into(), crate::card_catalog::manual_profile(other, "wcn7850").unwrap());
+        m.manual_profiles
+            .insert(eac.into(), crate::card_catalog::manual_profile(eac, "wcn7850").unwrap());
+        m.current = Some(WlanNetwork {
+            ssid: "Home".into(),
+            channel: 36,
+            passphrase: Some("password".into()),
+            ..Default::default()
+        });
+    }
+    let s = Supervisor::with_backend(
+        ServiceConfig {
+            paused_after_quit: true,
+            ..Default::default()
+        },
+        &RadioPluginHost::default(),
+        h.clone(),
+    );
+    let t = Instant::now();
+    s.boot();
+    s.tick(t);
+    assert_eq!(s.lock().active_instance_id, other);
+    assert_eq!(s.snapshot()["concurrentSupported"], false);
+    assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+    h.state().ops.clear();
+
+    // Selecting E0E617AA manually with a saved Concurrent default migrates to OnDemand.
+    let reply = s.dispatch(1, &json!({"do":"card-manual","hw":id,"model":"wcn7850"}), t + sec(1));
+    assert_eq!(reply[0], json!({"event":"card-manual","error":""}));
+    assert_eq!(s.lock().active_instance_id, id);
+    assert_eq!(s.snapshot()["mode"], "ondemand");
+    assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+    assert_eq!(s.snapshot()["concurrentSupported"], true);
+    let migrated = h.state().saved_config.clone().unwrap();
+    assert_eq!(migrated.manual_card, id);
+    assert_eq!(migrated.manual_model, "wcn7850");
+    assert_eq!(migrated.mode, NetMode::OnDemand);
+    assert!(migrated.concurrent_opt_in_cards.is_empty());
+    assert_eq!(h.state().ops.iter().filter(|op| op.as_str() == "save").count(), 1);
+
+    // Restart before explicit opt-in stays OnDemand.
+    let legacy_restart = Supervisor::with_backend(migrated, &RadioPluginHost::default(), h.clone());
+    legacy_restart.boot();
+    legacy_restart.tick(t + sec(2));
+    assert_eq!(legacy_restart.snapshot()["effectiveMode"], "ondemand");
+
+    // Explicit opt-in while paused persists without touching hardware, then survives restart.
+    s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(3));
+    let enabled = h.state().saved_config.clone().unwrap();
+    assert!(enabled.concurrent_allowed(id));
+    assert_eq!(enabled.concurrent_opt_in_cards.len(), 1);
+    assert!(
+        enabled
+            .concurrent_opt_in_cards
+            .contains(crate::card_catalog::concurrent_opt_in_key(id).unwrap())
+    );
+    {
+        let m = h.state();
+        assert!(!m.radio && !m.proxy);
+        assert!(!m.ops.iter().any(|op| matches!(op.as_str(), "proxy" | "radio" | "restart")));
+    }
+
+    h.state().instance_id = Some(other.into());
+    let restarted = Supervisor::with_backend(enabled, &RadioPluginHost::default(), h.clone());
+    restarted.boot();
+    restarted.tick(t + sec(4));
+    assert_eq!(restarted.lock().active_instance_id, id);
+    assert!(!h.state().radio);
+    restarted.dispatch(1, &json!({"do":"client-open"}), t + sec(5));
+    restarted.tick(t + sec(6));
+    h.line("ready on channel 149");
+    h.line("event: wifi connected");
+    restarted.tick(t + sec(7));
+    assert_eq!(restarted.snapshot()["effectiveMode"], "concurrent");
+    assert!(h.state().radio);
+    assert!(
+        h.state()
+            .last_launch
+            .as_ref()
+            .unwrap()
+            .args
+            .iter()
+            .any(|arg| arg == "--sta-config")
+    );
+    restarted.dispatch(1, &json!({"do":"client-quit"}), t + sec(8));
+    restarted.tick(t + sec(9));
+
+    // Selecting E0F7105B or 80001EAC manually keeps them on-demand and preserves E0E617AA's opt-in.
+    for od in [other, eac] {
+        let r = s.dispatch(1, &json!({"do":"card-manual","hw":od,"model":"wcn7850"}), t + sec(10));
+        assert_eq!(r[0], json!({"event":"card-manual","error":""}), "{od}");
+        assert_eq!(s.snapshot()["concurrentSupported"], false, "{od}");
+        assert_eq!(s.snapshot()["effectiveMode"], "ondemand", "{od}");
+        assert!(s.lock().config.concurrent_allowed(id), "{od}");
     }
 }
 
@@ -2270,6 +2481,47 @@ fn failed_vendor_code10_stays_blocked_after_service_restart() {
     );
 }
 
+#[cfg_attr(test, test)]
+fn manual_wpa2_join_keeps_mixed_group_support() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    let connect = json!({
+        "do":"wifi-connect",
+        "ssid":"Office",
+        "password":"a secret",
+        "hidden":true
+    });
+    assert_eq!(s.dispatch(1, &connect, t)[0]["error"], "");
+    h.line(
+        r#"{"event":"bss","ssid_hex":"4F6666696365","channel":36,"dbm":-50,"security":"wpa2-psk","bssid":"10:00:00:00:00:01"}"#,
+    );
+    h.line(r#"{"event":"scan","state":"done"}"#);
+    s.tick(t);
+    let mut state = s.lock();
+    let net = state.rt.net.as_ref().unwrap();
+    assert_eq!(net.security, "wpa2-psk");
+    assert!(matches!(
+        net.windows_wpa,
+        Some(crate::wlan::WindowsWpa::RsnCcmp)
+    ));
+
+    // Reuse the very same saved credentials, without the original UI command.
+    let ap = WifiAp::new("Office", "10:00:00:00:00:01", 36, -50, "wpa2-psk");
+    state.rt.scan = vec![ap.clone()];
+    state.rt.scan_at = Some(t);
+    for (request, automatic) in [
+        (json!({"ssid":"Office"}), Some(ap)),
+        (json!({"ssid":"Office","inherited":true}), None),
+        (json!({"ssid":"Office","retry":true}), None),
+    ] {
+        state.rt.net = None;
+        assert_eq!(state.connect(&request, automatic, t), "");
+        let net = state.rt.net.as_ref().unwrap();
+        assert_eq!(net.ssid, "Office");
+        assert!(net.windows_wpa.is_none());
+    }
+}
+
 #[test]
 fn failed_vendor_code10_cannot_be_bypassed_by_passive_reopen() {
     let (s, h, t) = setup(
@@ -3499,8 +3751,10 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
                 vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
             },
         ]));
+        let mut cfg = ServiceConfig::default();
+        cfg.mode = NetMode::OnDemand;
         let sup = Supervisor::with_backend(
-            ServiceConfig::default(),
+            cfg,
             &RadioPluginHost::default(),
             hw.clone(),
         );
@@ -3552,8 +3806,10 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
                 vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
             },
         ]));
+        let mut cfg = ServiceConfig::default();
+        cfg.mode = NetMode::OnDemand;
         let sup = Supervisor::with_backend(
-            ServiceConfig::default(),
+            cfg,
             &RadioPluginHost::default(),
             hw.clone(),
         );
@@ -3589,8 +3845,10 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
                 vendor_inf: r"C:\Windows\INF\oem28.inf".into(),
             },
         ]));
+        let mut cfg = ServiceConfig::default();
+        cfg.mode = NetMode::OnDemand;
         let sup = Supervisor::with_backend(
-            ServiceConfig::default(),
+            cfg,
             &RadioPluginHost::default(),
             hw.clone(),
         );
@@ -3637,6 +3895,41 @@ fn qca_wcn7850_board_guard_and_multi_adapter_isolation() {
             assert!(!inner.rt.bind_attempted);
         }
     }
+}
+
+#[cfg_attr(test, test)]
+fn qca_wcn7850_concurrent_mode_joins_wifi_and_skips_mac_rotation() {
+    let id = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\4&1";
+    let h = Arc::new(MockHardwareBackend::with_profile(
+        crate::card_catalog::match_active(id).unwrap(),
+    ));
+    h.state().instance_id = Some(id.into());
+    h.state().current = Some(WlanNetwork {
+        ssid: "Home24".into(),
+        channel: 6,
+        security: "WPA2-Personal".into(),
+        passphrase: Some("password123".into()),
+        ..Default::default()
+    });
+    let s = Supervisor::with_backend(ServiceConfig::default(), &RadioPluginHost::default(), h.clone());
+    let t = Instant::now();
+    s.boot();
+    s.tick(t);
+    assert_eq!(s.snapshot()["effectiveMode"], "ondemand");
+    s.dispatch(1, &json!({"do":"mode","mode":"concurrent"}), t + sec(1));
+    s.tick(t + sec(2));
+    h.line("ready on channel 149");
+    h.line("event: wifi connected");
+    s.tick(t + sec(3));
+    assert_eq!(s.snapshot()["effectiveMode"], "concurrent");
+    assert_eq!(s.snapshot()["concurrentSupported"], true);
+    assert!(h.state().proxy);
+    assert!(
+        h.state().ops.iter().any(|op| op == "awdld -R"),
+        "concurrent WCN7850 must pass -R to skip periodic MAC rotation: {:?}",
+        h.state().ops
+    );
+    assert!(!s.snapshot()["stationTapId"].is_null());
 }
 
 #[cfg_attr(test, test)]
@@ -3886,6 +4179,9 @@ pub fn selftest() {
     mt7921_rollout_requires_an_explicit_concurrent_selection();
     mt7921_rollout_manual_selection_uses_the_current_card();
     mt7921_rollout_does_not_change_other_boards();
+    wcn7850_e0e617aa_rollout_requires_an_explicit_concurrent_selection();
+    wcn7850_e0e617aa_rollout_manual_selection_and_restart();
+    qca_wcn7850_concurrent_mode_joins_wifi_and_skips_mac_rotation();
     mt7925_skips_auto_scans_without_auto_connect_networks();
     mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
     ax201_sof_7a70_adaptive_width();
@@ -3906,6 +4202,7 @@ pub fn selftest() {
     wifi_statistics_keep_the_connection();
     commands();
     manual_join();
+    manual_wpa2_join_keeps_mixed_group_support();
     rtl_fragmented_dma();
     retry_and_cancel();
     control_contract()

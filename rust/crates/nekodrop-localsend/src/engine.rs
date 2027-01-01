@@ -738,6 +738,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_sibling_albums_do_not_mix_pages_or_metadata() {
+        let d = temp().unwrap();
+        let root = d.path();
+        let mut cfg = Config::new("receiver".into(), root.into());
+        cfg.take_all = true;
+        let (engine, mut events) = Engine::new(cfg, Identity::load(None).unwrap(), 0);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let base = "a".repeat(170);
+        let req = json!({
+            "files": {
+                "1": {"fileName": format!("download/{base}1/page.webp"), "size": 0},
+                "2": {"fileName": format!("download/{base}2/page.webp"), "size": 0},
+                "3": {"fileName": format!("download/{base}1/.ehviewer"), "size": 0}
+            }
+        });
+        assert_eq!(engine.prepare(req, ip).await.0, 204);
+        let mut stored = None;
+        while let Ok(ev) = events.try_recv() {
+            if ev["event"] == "stored" {
+                stored = Some(ev);
+            }
+        }
+        let stored = stored.expect("stored event");
+        let names = stored["names"].as_array().unwrap();
+        assert_eq!(names.len(), 3);
+        let mut pages = std::collections::BTreeSet::new();
+        for value in names {
+            let name = value.as_str().unwrap();
+            assert!(root.join(name).is_file());
+            assert_eq!(name.split('/').count(), 3);
+            if let Some(album) = name.strip_suffix("/page.webp") {
+                pages.insert(album);
+            }
+        }
+        assert_eq!(pages.len(), 2);
+        assert!(pages.iter().any(|album| root.join(album).join(".ehviewer").is_file()));
+        assert!(!root.join("download/page.webp").exists());
+    }
+
+    #[tokio::test]
     async fn folder_transfer_uploads_non_empty_file_into_nested_subdir() {
         let d = temp().unwrap();
         let root = d.path();

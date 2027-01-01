@@ -46,6 +46,24 @@ fn content(frame: &Frame, mode: u8) -> io::Result<&[u8]> {
 
 /// The sender's half.
 pub async fn connect(stream: &mut TcpStream, me: &Identity) -> io::Result<Session> {
+    let mut step = "session opening";
+    connect_inner(stream, me, &mut step)
+        .await
+        .map_err(|e| send_error(step, e))
+}
+
+// Only locally defined stage names and error kinds go to the diagnostic log.
+// Keep the original cause in the transfer result, with the stage visible in the UI.
+pub(crate) fn send_error(step: &'static str, error: io::Error) -> io::Error {
+    eprintln!("Huawei Share send stopped at: {step} ({:?})", error.kind());
+    io::Error::new(error.kind(), format!("{step}: {error}"))
+}
+
+async fn connect_inner(
+    stream: &mut TcpStream,
+    me: &Identity,
+    step: &mut &'static str,
+) -> io::Result<Session> {
     let device_hash = me.device_hash();
     let app = |mode, metadata: &[u8], body: &[u8], sequence| {
         Header::new(9, sequence).pack(&envelope(&device_hash, mode, metadata, body))
@@ -57,6 +75,7 @@ pub async fn connect(stream: &mut TcpStream, me: &Identity) -> io::Result<Sessio
     if !accepted || parse_json(&opened.payload)?["CODE"] != 4 {
         return Err(bad("the phone did not open a session"));
     }
+    *step = "device capabilities";
     // The kind of computer phones are known to accept.
     let fields: [&[u8]; 4] = [b"1", b"1.0.0", b"15.0", b"AMD64"];
     let fields: Vec<u8> = (1..).zip(fields).flat_map(|(i, v)| tlv(i, v)).collect();
@@ -80,9 +99,11 @@ pub async fn connect(stream: &mut TcpStream, me: &Identity) -> io::Result<Sessio
         Err(_) => return Err(bad("unsupported version")),
     };
 
+    *step = "peer key exchange";
     write(stream, &app(PLAIN, b"", &tlv(6, &tlv(1, &me.public)), 3)).await?;
     let answer = read_frame(stream, Duration::from_secs(15)).await?;
     let peer = peer_key(unwrap(unwrap(content(&answer, PLAIN)?, 6)?, 2)?)?;
+    *step = "session confirmation";
     let (nonce, key) = (random::<16>(), random::<32>());
     let challenge = tlv(6, &tlv(3, &[&nonce[..], &key].concat()));
     let sealed = encrypt(&peer, &challenge, sha1)?;

@@ -463,6 +463,27 @@ impl PublicSession {
             }
         }
     }
+    /// Runs a whole receive, the wait for the user's answer included, while answering
+    /// heartbeats: without an answer the phone gives up about ten seconds in.
+    /// The files come over their own lanes, so the end of this link does not end them.
+    async fn keep_alive_receiving<T>(&mut self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        tokio::pin!(work);
+        loop {
+            let packet = tokio::select! {
+                biased;
+                p = self.link.recv() => p,
+                r = &mut work => return r,
+            };
+            let Ok(packet) = packet else {
+                return work.await;
+            };
+            if let Some(f) = physical_frame(&packet) {
+                if self.handle_physical(f).await.is_err() {
+                    return work.await;
+                }
+            }
+        }
+    }
     async fn read_logical(&mut self) -> Result<(LogicalFrameMsg, LogicalInner)> {
         loop {
             let (kind, body) = self.recv_mesh().await?;
@@ -1248,15 +1269,18 @@ impl PublicSession {
         );
         emit(json!({"event":"busy","id":&id,"on":true}));
         let mut cancel_outer = cancel_rx.clone();
+        let (peer, kind) = (self.peer, self.peer_kind());
         let result = tokio::select! {
-            result = self.receive_inner(
+            result = self.keep_alive_receiving(receive_inner(
                 &mut media,
+                peer,
+                kind,
                 local,
                 &id,
                 &folder,
                 answer_rx,
                 &mut cancel_rx,
-            ) => result,
+            )) => result,
             _ = cancel_outer.wait_for(|cancelled| *cancelled) => Err("cancelled".into()),
             // Stop inside the job so it cannot bypass removal and busy:false.
             _ = stop.wait_for(|stopped| *stopped) => Err("worker stopped".into()),
@@ -1271,180 +1295,6 @@ impl PublicSession {
         emit(json!({"event":"busy","id":&id,"on":false}));
         result
     }
-    async fn receive_inner(
-        &mut self,
-        media: &mut express::Media,
-        local: Ipv4Addr,
-        id: &str,
-        folder: &Path,
-        mut answer: watch::Receiver<Option<bool>>,
-        cancel: &mut watch::Receiver<bool>,
-    ) -> Result<Vec<String>> {
-        let listener = tokio::net::TcpListener::bind((local, 0)).await?;
-        let port = listener.local_addr()?.port() as u32;
-        let key = rand::random::<[u8; 16]>();
-        media
-            .send(
-                1,
-                &[
-                    int(1, 1),
-                    int(2, 0),
-                    int(3, port),
-                    bytes(4, &key),
-                    tlv(1, 5, &[1]),
-                    tlv(1, 6, &[0]),
-                ],
-            )
-            .await?;
-        let offer = inbox_request(media, 1).await?;
-        let entries = pb_all_data(&offer, 5);
-        ensure(
-            !entries.is_empty() && entries.len() <= MAX_FILES,
-            "file_limit",
-        )?;
-        let mut files = Vec::new();
-        let mut total = 0u64;
-        let mut seen = HashSet::new();
-        let mut list = Vec::new();
-        for raw in entries {
-            let entry = pb_fields(raw)?;
-            let raw_name = String::from_utf8(pb_data(&entry, 1).unwrap_or(&[]).to_vec())
-                .map_err(|_| "invalid file name")?;
-            let name = sanitize_incoming_name(&raw_name);
-            let size = pb_num(&entry, 2).unwrap_or(0);
-            let file_id = pb_data(&entry, 3).ok_or("missing file id")?.to_vec();
-            ensure(
-                !file_id.is_empty() && file_id.len() <= 256,
-                "invalid file id",
-            )?;
-            ensure(seen.insert(file_id.clone()), "duplicate file id")?;
-            let digest = pb_data(&entry, 4)
-                .filter(|d| !d.is_empty())
-                .map(|d| String::from_utf8_lossy(d).to_ascii_lowercase());
-            if let Some(ref digest) = digest {
-                ensure(
-                    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-                    "bad digest",
-                )?;
-            }
-            total = total.checked_add(size).ok_or("invalid size")?;
-            list.push(json!({"name":&name,"size":size,"type":"application/octet-stream"}));
-            files.push((file_id, name, size, digest));
-        }
-        let sender = match self.peer_kind() {
-            1 => "Xiaomi phone (unverified)",
-            2 => "Xiaomi tablet (unverified)",
-            _ => "Xiaomi device (unverified)",
-        };
-        emit(
-            json!({"event":"asked","id":id,"sender":sender,"model":"Xiaomi HyperOS",
-            "address":self.peer,"peer":self.peer,"waits":true,"trusted":false,"public":true,
-            "files":list,"total":total}),
-        );
-        let accepted = tokio::select! {
-            r = timeout(IDLE, answer.wait_for(|v| v.is_some())) => matches!(r, Ok(Ok(v)) if *v == Some(true)),
-            _ = cancel.changed() => false,
-        };
-        inbox_respond(media, 2, 1, if accepted { 0 } else { 1 }).await?;
-        ensure(accepted, "declined")?;
-        let peer_ip = self.peer;
-        let mut socket = timeout(Duration::from_secs(15), async {
-            loop {
-                let (socket, addr) = listener.accept().await?;
-                if addr.ip() == peer_ip {
-                    return Ok::<_, std::io::Error>(socket);
-                }
-            }
-        })
-        .await??;
-        socket.set_nodelay(true)?;
-        let mut staged = Vec::new();
-        let mut remaining: HashMap<Vec<u8>, (String, u64, Option<String>)> = files
-            .into_iter()
-            .map(|(id, name, size, digest)| (id, (name, size, digest)))
-            .collect();
-        let mut done = 0u64;
-        while !remaining.is_empty() {
-            let event = timeout(IDLE, media.recv(3)).await??;
-            let stream = event.num(1)?;
-            // The stream's file identity is carried in the stream-send field 5
-            // (tag), not the display name. The sender sets it to its file id.
-            let identity = event.get(5)?.to_vec();
-            let (safe_name, size, digest) =
-                remaining.remove(&identity).ok_or("unoffered stream")?;
-            let stream_size_bytes = event.get(2)?;
-            ensure(stream_size_bytes.len() == 8, "stream size")?;
-            let stream_size = u64::from_be_bytes(stream_size_bytes.try_into().unwrap());
-            ensure(
-                stream_size == size || stream_size == u64::MAX,
-                "stream size",
-            )?;
-            media.send(4, &[int(1, stream), int(2, 1)]).await?;
-            let temp = receive_stream(
-                &mut socket,
-                self.peer,
-                &key,
-                stream,
-                size,
-                total,
-                folder,
-                id,
-                &mut done,
-            )
-            .await?;
-            staged.push((temp, safe_name, digest));
-            media.send(5, &[int(1, stream), int(2, 1)]).await?;
-        }
-        let end = inbox_request(media, 7).await?;
-        if let Some(task) = pb_data(&end, 2) {
-            ensure(pb_data(&offer, 3) == Some(task), "task id")?;
-        }
-        let serial =
-            u32::try_from(pb_num(&end, 1).unwrap_or(0)).map_err(|_| "invalid business serial")?;
-        for (temp, _, digest) in &staged {
-            if let Some(digest) = digest {
-                if !temp
-                    .sha256()
-                    .as_deref()
-                    .is_some_and(|h| h.eq_ignore_ascii_case(digest))
-                {
-                    let _ = inbox_respond(media, 8, serial, 1).await;
-                    return Err("Xiaomi hash mismatch".into());
-                }
-            }
-        }
-        let mut saved = Vec::new();
-        let mut committed = Vec::new();
-        for (temp, name, _) in staged {
-            let path = match temp.commit(&name) {
-                Ok(path) => path,
-                Err(e) => {
-                    for path in &committed {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    let _ = inbox_respond(media, 8, serial, 1).await;
-                    return Err(e.into());
-                }
-            };
-            let Some(file_name) = path.file_name() else {
-                let _ = std::fs::remove_file(&path);
-                for path in &committed {
-                    let _ = std::fs::remove_file(path);
-                }
-                let _ = inbox_respond(media, 8, serial, 1).await;
-                return Err("no file name".into());
-            };
-            saved.push(file_name.to_string_lossy().into_owned());
-            committed.push(path);
-        }
-        if let Err(e) = inbox_respond(media, 8, serial, 0).await {
-            for path in &committed {
-                let _ = std::fs::remove_file(path);
-            }
-            return Err(e);
-        }
-        Ok(saved)
-    }
     fn peer_kind(&self) -> u8 {
         match self.peer_type {
             1 => 1,
@@ -1454,6 +1304,181 @@ impl PublicSession {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn receive_inner(
+    media: &mut express::Media,
+    peer: Ipv4Addr,
+    peer_kind: u8,
+    local: Ipv4Addr,
+    id: &str,
+    folder: &Path,
+    mut answer: watch::Receiver<Option<bool>>,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<Vec<String>> {
+    let listener = tokio::net::TcpListener::bind((local, 0)).await?;
+    let port = listener.local_addr()?.port() as u32;
+    let key = rand::random::<[u8; 16]>();
+    media
+        .send(
+            1,
+            &[
+                int(1, 1),
+                int(2, 0),
+                int(3, port),
+                bytes(4, &key),
+                tlv(1, 5, &[1]),
+                tlv(1, 6, &[0]),
+            ],
+        )
+        .await?;
+    let offer = inbox_request(media, 1).await?;
+    let entries = pb_all_data(&offer, 5);
+    ensure(
+        !entries.is_empty() && entries.len() <= MAX_FILES,
+        "file_limit",
+    )?;
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let mut seen = HashSet::new();
+    let mut list = Vec::new();
+    for raw in entries {
+        let entry = pb_fields(raw)?;
+        let raw_name = String::from_utf8(pb_data(&entry, 1).unwrap_or(&[]).to_vec())
+            .map_err(|_| "invalid file name")?;
+        let name = sanitize_incoming_name(&raw_name);
+        let size = pb_num(&entry, 2).unwrap_or(0);
+        let file_id = pb_data(&entry, 3).ok_or("missing file id")?.to_vec();
+        ensure(
+            !file_id.is_empty() && file_id.len() <= 256,
+            "invalid file id",
+        )?;
+        ensure(seen.insert(file_id.clone()), "duplicate file id")?;
+        let digest = pb_data(&entry, 4)
+            .filter(|d| !d.is_empty())
+            .map(|d| String::from_utf8_lossy(d).to_ascii_lowercase());
+        if let Some(ref digest) = digest {
+            ensure(
+                digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+                "bad digest",
+            )?;
+        }
+        total = total.checked_add(size).ok_or("invalid size")?;
+        list.push(json!({"name":&name,"size":size,"type":"application/octet-stream"}));
+        files.push((file_id, name, size, digest));
+    }
+    let sender = match peer_kind {
+        1 => "Xiaomi phone (unverified)",
+        2 => "Xiaomi tablet (unverified)",
+        _ => "Xiaomi device (unverified)",
+    };
+    emit(
+        json!({"event":"asked","id":id,"sender":sender,"model":"Xiaomi HyperOS",
+        "address":peer,"peer":peer,"waits":true,"trusted":false,"public":true,
+        "files":list,"total":total}),
+    );
+    let accepted = tokio::select! {
+        r = timeout(IDLE, answer.wait_for(|v| v.is_some())) => matches!(r, Ok(Ok(v)) if *v == Some(true)),
+        _ = cancel.changed() => false,
+    };
+    inbox_respond(media, 2, 1, if accepted { 0 } else { 1 }).await?;
+    ensure(accepted, "declined")?;
+    let mut socket = timeout(Duration::from_secs(15), async {
+        loop {
+            let (socket, addr) = listener.accept().await?;
+            if addr.ip() == peer {
+                return Ok::<_, std::io::Error>(socket);
+            }
+        }
+    })
+    .await??;
+    socket.set_nodelay(true)?;
+    let mut staged = Vec::new();
+    let mut remaining: HashMap<Vec<u8>, (String, u64, Option<String>)> = files
+        .into_iter()
+        .map(|(id, name, size, digest)| (id, (name, size, digest)))
+        .collect();
+    let mut done = 0u64;
+    while !remaining.is_empty() {
+        let event = timeout(IDLE, media.recv(3)).await??;
+        let stream = event.num(1)?;
+        // The stream's file identity is carried in the stream-send field 5
+        // (tag), not the display name. The sender sets it to its file id.
+        let identity = event.get(5)?.to_vec();
+        let (safe_name, size, digest) =
+            remaining.remove(&identity).ok_or("unoffered stream")?;
+        let stream_size_bytes = event.get(2)?;
+        ensure(stream_size_bytes.len() == 8, "stream size")?;
+        let stream_size = u64::from_be_bytes(stream_size_bytes.try_into().unwrap());
+        ensure(
+            stream_size == size || stream_size == u64::MAX,
+            "stream size",
+        )?;
+        media.send(4, &[int(1, stream), int(2, 1)]).await?;
+        let temp = receive_stream(
+            &mut socket,
+            peer,
+            &key,
+            stream,
+            size,
+            total,
+            folder,
+            id,
+            &mut done,
+        )
+        .await?;
+        staged.push((temp, safe_name, digest));
+        media.send(5, &[int(1, stream), int(2, 1)]).await?;
+    }
+    let end = inbox_request(media, 7).await?;
+    if let Some(task) = pb_data(&end, 2) {
+        ensure(pb_data(&offer, 3) == Some(task), "task id")?;
+    }
+    let serial =
+        u32::try_from(pb_num(&end, 1).unwrap_or(0)).map_err(|_| "invalid business serial")?;
+    for (temp, _, digest) in &staged {
+        if let Some(digest) = digest {
+            if !temp
+                .sha256()
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(digest))
+            {
+                let _ = inbox_respond(media, 8, serial, 1).await;
+                return Err("Xiaomi hash mismatch".into());
+            }
+        }
+    }
+    let mut saved = Vec::new();
+    let mut committed = Vec::new();
+    for (temp, name, _) in staged {
+        let path = match temp.commit(&name) {
+            Ok(path) => path,
+            Err(e) => {
+                for path in &committed {
+                    let _ = std::fs::remove_file(path);
+                }
+                let _ = inbox_respond(media, 8, serial, 1).await;
+                return Err(e.into());
+            }
+        };
+        let Some(file_name) = path.file_name() else {
+            let _ = std::fs::remove_file(&path);
+            for path in &committed {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = inbox_respond(media, 8, serial, 1).await;
+            return Err("no file name".into());
+        };
+        saved.push(file_name.to_string_lossy().into_owned());
+        committed.push(path);
+    }
+    if let Err(e) = inbox_respond(media, 8, serial, 0).await {
+        for path in &committed {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
+    Ok(saved)
+}
 async fn inbox_request(media: &mut express::Media, kind: u16) -> Result<Vec<(u32, Pb)>> {
     let mut parts = Vec::new();
     let mut serial = None;
@@ -1815,6 +1840,102 @@ mod tests {
         assert_eq!(done, Some(77));
         // Anything that is not a heartbeat waits for its reader.
         assert_eq!(session.next_packet().await.unwrap(), vec![33, 4, 0, 5, 7]);
+    }
+
+    /// The phone sends the second half of a file only once its heartbeat is answered.
+    #[tokio::test]
+    async fn heartbeats_are_answered_while_a_file_is_received() {
+        async fn pair(ip: Ipv4Addr, first: Vec<u8>) -> (Link, Link) {
+            let socket = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
+            let to = SocketAddrV4::new(ip, socket.local_addr().unwrap().port());
+            let phone = Link::connect(ip, to).await.unwrap();
+            phone.send(first).await.unwrap();
+            let pc = timeout(Duration::from_secs(5), Link::accept(socket, ip)).await.unwrap().unwrap();
+            (phone, pc)
+        }
+        async fn beat(phone: &mut Link, uptime: u64) -> Result<()> {
+            let frame = msg!(PhysicalFrameInner, id: 0, kind: 4,
+                heartbeat: msg!(PhysicalHeartbeat, uptime_ms: uptime));
+            phone.send(physical(frame)?).await?;
+            let answer = timeout(Duration::from_secs(5), phone.recv()).await.map_err(|_| "no heartbeat answer")??;
+            let ack = physical_frame(&answer).and_then(|f| f.heartbeat_ack).ok_or("not an answer")?;
+            ensure(ack.request_uptime_ms() == uptime, "answer to another heartbeat")
+        }
+        fn business(kind: u64, body: &[u8]) -> [Vec<u8>; 2] {
+            let mut payload = pb_int(1, kind);
+            payload.extend(pb_bytes(2, body));
+            [bytes(1, &payload), tlv(1, 2, &[0])]
+        }
+
+        let ip = Ipv4Addr::LOCALHOST;
+        let (mut phone, link) = pair(ip, vec![33, 4, 0, 5, 7]).await;
+        let mut session = PublicSession::new(link, ip, ip, 1);
+        let (lane_key, token) = ([3u8; 32], 7u32);
+        let lane = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();
+        let to = SocketAddrV4::new(ip, lane.local_addr().unwrap().port());
+        let (phone_media, media) = timeout(Duration::from_secs(10), async {
+            tokio::try_join!(
+                async { express::Media::client(Link::connect(ip, to).await?, lane_key, token).await },
+                async { express::Media::lane(Link::accept(lane, ip).await?, token, lane_key).await },
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        let data: Vec<u8> = (0..300_001).map(|n| (n % 251) as u8).collect();
+        let (first, second) = data.split_at(150_000);
+        let dir = tempfile::tempdir().unwrap();
+        let jobs: Arc<Mutex<HashMap<String, Pending>>> = Arc::default();
+        let (_stop, mut stopped) = watch::channel(false);
+        let receive = session.accept_inbox(media, ip, dir.path().to_path_buf(), jobs.clone(), &mut stopped);
+        let send = async {
+            let mut media = phone_media;
+            let hello = media.recv(1).await?;
+            let port = u16::try_from(hello.num(3)?)?;
+            let key = hello.get(4)?.to_vec();
+            let mut entry = pb_bytes(1, b"video.mp4");
+            entry.extend(pb_int(2, data.len() as u64));
+            entry.extend(pb_bytes(3, b"file-1"));
+            let mut offer = pb_bytes(3, b"task");
+            offer.extend(pb_bytes(5, &entry));
+            media.send(2, &business(1, &offer)).await?;
+            // The user has not answered yet.
+            beat(&mut phone, 11).await?;
+            loop {
+                if let Some(job) = jobs.lock().unwrap().values().next() {
+                    let _ = job.answer.send(Some(true));
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            media.recv(2).await?;
+            let mut lane = tokio::net::TcpStream::connect((ip, port)).await?;
+            media
+                .send(3, &[int(1, 1), long(2, data.len() as u64), bytes(5, b"file-1")])
+                .await?;
+            media.recv(4).await?;
+            express::chunk(&mut lane, &key, 1, 0, first).await?;
+            beat(&mut phone, 22).await?;
+            // Closing the control link must not lose the rest of the file.
+            phone
+                .send(physical(msg!(PhysicalFrameInner, id: 0, kind: 6, close: PhysicalClose::default()))?)
+                .await?;
+            express::chunk(&mut lane, &key, 1, first.len() as u64, second).await?;
+            express::chunk(&mut lane, &key, 1, data.len() as u64, &[]).await?;
+            media.recv(5).await?;
+            let mut end = pb_int(1, 1);
+            end.extend(pb_bytes(2, b"task"));
+            media.send(2, &business(7, &end)).await?;
+            media.recv(2).await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let (names, ()) = timeout(Duration::from_secs(30), async { tokio::try_join!(receive, send) })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(names, ["video.mp4"]);
+        assert_eq!(std::fs::read(dir.path().join("video.mp4")).unwrap(), data);
     }
 
     #[test]

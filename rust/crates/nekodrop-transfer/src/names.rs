@@ -238,25 +238,59 @@ pub fn sanitize_incoming_relative_path(raw: &str) -> (Vec<String>, String) {
     };
     let leaf = sanitize_incoming_name(last);
 
-    let mut dirs = Vec::new();
-    let mut used_utf16 = 0usize;
-    for seg in parts {
-        if dirs.len() >= MAX_DIR_DEPTH {
-            break;
-        }
-        let cleaned = sanitize_incoming_name_with_fallback(seg, "");
-        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+    // Decide each name from its prefix only. A longer child must never
+    // change the album name used for files directly inside that album.
+    const SUFFIX: usize = 17; // '~' and 16 hex digits
+    let mut dirs: Vec<String> = Vec::new();
+    let mut remaining = MAX_DIR_UTF16_LEN;
+    for (index, &seg) in parts.iter().enumerate() {
+        let mut name = sanitize_incoming_name_with_fallback(seg, "");
+        if name.is_empty() || name == "." || name == ".." {
             continue;
         }
-        let seg_len = utf16_len(&cleaned) + 1;
-        if used_utf16 + seg_len > MAX_DIR_UTF16_LEN {
+        let len = utf16_len(&name);
+        // Always reserve one terminal alias, even for a direct file: its
+        // siblings may arrive in a later batch with additional subfolders.
+        let available = remaining - (SUFFIX + 1);
+        if dirs.len() + 1 == MAX_DIR_DEPTH || available <= len.min(SUFFIX) {
+            // The reserve can still hold several short names (e.g. c/sub).
+            // Only fold a tail if the actual sanitized path cannot fit.
+            let start = dirs.len();
+            for &part in &parts[index..] {
+                let next = sanitize_incoming_name_with_fallback(part, "");
+                if next.is_empty() {
+                    continue;
+                }
+                let cost = utf16_len(&next) + 1;
+                if cost > remaining || dirs.len() == MAX_DIR_DEPTH {
+                    // No room for every level. Preserve distinct paths and
+                    // leaf names rather than merging files into an ancestor.
+                    dirs.truncate(start);
+                    dirs.push(directory_suffix(&parts.join("/")));
+                    break;
+                }
+                remaining -= cost;
+                dirs.push(next);
+            }
             break;
         }
-        used_utf16 += seg_len;
-        dirs.push(cleaned);
+        if len >= available {
+            // Hash the full component, not the leaf sanitizer's first
+            // 199 UTF-16 units. Keep room for ordinary subfolders, too.
+            let limit = (available - 1).min(120);
+            let prefix = fit_stem(&name, limit - SUFFIX).trim_end_matches(is_trailing_pad);
+            name = format!("{prefix}{}", directory_suffix(seg));
+        }
+        remaining -= utf16_len(&name) + 1;
+        dirs.push(name);
     }
-
     (dirs, leaf)
+}
+
+fn directory_suffix(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(raw.nfc().collect::<String>().as_bytes());
+    format!("~{}", hex::encode(&digest[..8]))
 }
 
 /// The fallback must itself be a trusted leaf name.
@@ -427,6 +461,73 @@ mod relative_path_tests {
         let (dirs, leaf) = sanitize_incoming_relative_path(r"album\sub\.ehviewer");
         assert_eq!(dirs, vec!["album", "sub"]);
         assert_eq!(leaf, ".ehviewer");
+    }
+
+    #[test]
+    fn long_albums_keep_their_own_directories() {
+        let album = "长".repeat(170);
+        let path = |s: &str| sanitize_incoming_relative_path(s).0;
+        let fitting = "长".repeat(152);
+        assert_eq!(path(&format!("download/{fitting}/a")), ["download", fitting.as_str()]);
+        // Includes the old exact-fit boundary: a 170-unit name used to
+        // leave no space at all for a subfolder in a later transfer.
+        for len in [152, 153, 154, 169, 170, 171] {
+            let parent = format!("download/{}", "长".repeat(len));
+            let direct = path(&format!("{parent}/a"));
+            let nested = path(&format!("{parent}/sub/b"));
+            assert_eq!(direct.len(), 2);
+            assert_eq!(nested.len(), 3);
+            assert_eq!(direct, nested[..2]);
+            assert_eq!(nested[2], "sub");
+        }
+        let dirs = path(&format!("download/{album}长/00000001.webp"));
+        assert_eq!(dirs.len(), 2);
+        assert_eq!(dirs[0], "download");
+        assert!(dirs[1].starts_with('长'));
+        assert_eq!(dirs, path(&format!(r"download\{album}长\.ehviewer")));
+        for child in ["sub".to_owned(), "c".repeat(50), "长".repeat(200)] {
+            let nested = path(&format!("download/{album}长/{child}/b"));
+            assert_eq!(nested.len(), 3);
+            assert_eq!(dirs, nested[..2]);
+            assert!(nested.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
+        }
+        assert!(dirs.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
+
+        let shared = "x".repeat(220);
+        assert_ne!(path(&format!("{shared}a/a")), path(&format!("{shared}b/a")));
+        let emoji = "👩‍💻".repeat(40);
+        let shortened = path(&format!("{emoji}/a"));
+        let (prefix, _) = shortened[0].split_once('~').unwrap();
+        assert!(prefix.graphemes(true).all(|g| g == "👩‍💻"));
+    }
+
+    #[test]
+    fn terminal_reserve_keeps_short_subtrees_together() {
+        // 9 + 153 used, 18 left. A direct file and c/sub must share c.
+        let parent = format!("download/{}/c", "x".repeat(152));
+        let direct = sanitize_incoming_relative_path(&format!("{parent}/.ehviewer")).0;
+        let nested = sanitize_incoming_relative_path(&format!("{parent}/sub/page.webp")).0;
+        assert_eq!(direct[2], "c");
+        assert_eq!(direct, nested[..3]);
+        assert_eq!(nested[3], "sub");
+        let exact = sanitize_incoming_relative_path(&format!("{parent}/123456789012345/a")).0;
+        assert_eq!(exact.iter().map(|s| utf16_len(s) + 1).sum::<usize>(), 180);
+        assert_eq!(direct, exact[..3]);
+    }
+
+    #[test]
+    fn exhausted_budgets_never_flatten_distinct_tails() {
+        for parent in [
+            "a/".repeat(32),
+            format!("{}/", "x".repeat(179)),
+            "zzzzzzzzzzzzzzzzzzzz/".repeat(11),
+        ] {
+            let a = sanitize_incoming_relative_path(&format!("{parent}left/file")).0;
+            let b = sanitize_incoming_relative_path(&format!("{parent}right/file")).0;
+            assert_ne!(a, b);
+            assert!(!a.is_empty() && a.len() <= 32);
+            assert!(a.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
+        }
     }
 
     #[test]

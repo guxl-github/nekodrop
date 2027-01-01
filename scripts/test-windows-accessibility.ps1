@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Exe,[ValidateSet("offer","keyboard","settings","wifi")][string]$Mode="offer",[string]$CaptureDir="")
+param([Parameter(Mandatory=$true)][string]$Exe,[ValidateSet("offer","keyboard","settings","wifi","fonts","fonts-dark","arabic-home","arabic-settings","arabic-wifi","star-light","star-dark","star-ar")][string]$Mode="offer",[string]$CaptureDir="")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 if ($Mode -eq 'offer') {
@@ -15,6 +15,14 @@ $env:APPDATA=$env:LOCALAPPDATA
 $argsList = '--snapshot --one-peer --locale=en'
 if ($Mode -eq 'wifi') { $argsList = '--snapshot --wifi --locale=zh-Hant' }
 if ($Mode -eq 'settings') { $argsList += ' --mcp-page --mcp-active' }
+if ($Mode -eq 'fonts') { $argsList = '--snapshot --settings --locale=zh' }
+if ($Mode -eq 'fonts-dark') { $argsList = '--snapshot --settings --locale=en --dark' }
+if ($Mode -eq 'arabic-home') { $argsList = '--snapshot --one-peer --locale=ar' }
+if ($Mode -eq 'arabic-settings') { $argsList = '--snapshot --settings --locale=ar --dark' }
+if ($Mode -eq 'arabic-wifi') { $argsList = '--snapshot --wifi --locale=ar' }
+if ($Mode -eq 'star-light') { $argsList = '--snapshot --one-peer --locale=zh --star-prompt' }
+if ($Mode -eq 'star-dark') { $argsList = '--snapshot --one-peer --locale=en --dark --star-prompt' }
+if ($Mode -eq 'star-ar') { $argsList = '--snapshot --one-peer --locale=ar --star-prompt' }
 $proc=Start-Process -FilePath $Exe -ArgumentList $argsList -PassThru
 try {
     $until = (Get-Date).AddSeconds(35)
@@ -28,8 +36,25 @@ try {
         $access=$all | Where-Object { $_.Current.AutomationId -eq 'control-91201' } | Select-Object -First 1
         $decline=$all | Where-Object { $_.Current.AutomationId -eq 'control-6000' } | Select-Object -First 1
         $wifi = $all | Where-Object { $_.Current.AutomationId -eq 'control-10002' } | Select-Object -First 1
-    } until (($Mode -eq 'settings' -and $access) -or ($Mode -eq 'wifi' -and $wifi) -or ($Mode -in 'offer','keyboard' -and $decline) -or (Get-Date) -gt $until)
+        if ($Mode -like 'fonts*' -or $Mode -eq 'arabic-settings') {
+            $picker = $all | Where-Object { $_.Current.AutomationId -eq 'control-94518' } | Select-Object -First 1
+        }
+        if ($Mode -like 'star-*') {
+            $dismiss = $all | Where-Object { $_.Current.AutomationId -eq 'control-96522' } | Select-Object -First 1
+        }
+    } until (($Mode -like 'star-*' -and $dismiss) -or ($Mode -eq 'arabic-home' -and $decline) -or ($Mode -eq 'arabic-settings' -and $picker) -or ($Mode -eq 'arabic-wifi' -and $wifi) -or ($Mode -like 'fonts*' -and $picker) -or ($Mode -eq 'settings' -and $access) -or ($Mode -eq 'wifi' -and $wifi) -or ($Mode -in 'offer','keyboard' -and $decline) -or (Get-Date) -gt $until)
     if (!$root) { throw "Demo window did not open" }
+    if ($Mode -like 'fonts*') {
+        if (!$picker) { throw 'Missing interface font button' }
+        $picker.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $until = (Get-Date).AddSeconds(20)
+        do {
+            Start-Sleep -Milliseconds 400
+            $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            $option = $all | Where-Object { $_.Current.AutomationId -eq 'control-1900001' } | Select-Object -First 1
+        } until ($option -or (Get-Date) -gt $until)
+        if (!$option) { throw 'No usable local font in picker' }
+    }
     if ($CaptureDir) {
         Start-Sleep -Milliseconds 500
         Add-Type -AssemblyName System.Drawing
@@ -56,6 +81,30 @@ public static class DemoCapture {
         $dir=New-Item -Force -ItemType Directory -Path $CaptureDir
         $bitmap.Save((Join-Path $dir.FullName "$Mode.png"),[Drawing.Imaging.ImageFormat]::Png)
         $bitmap.Dispose()
+    }
+    if ($Mode -like 'fonts*') {
+        "PASS: opened the local font picker: $($option.Current.Name)"
+        return
+    }
+    if ($Mode -like 'star-*') {
+        if (!$dismiss -or !($all | Where-Object { $_.Current.AutomationId -eq 'control-96521' -and $_.Current.Name -match 'GitHub' })) {
+            throw 'Missing star action or dismiss control'
+        }
+        $dismiss.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 750
+        $after = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        if ($after | Where-Object { $_.Current.AutomationId -in 'control-96521','control-96522' }) {
+            throw 'Star prompt still visible after dismiss'
+        }
+        "PASS: star action accessible and dismissible in $Mode"
+        return
+    }
+    if ($Mode -like 'arabic-*') {
+        if (!($all | Where-Object { $_.Current.Name -match '[\u0621-\u064a]' } | Select-Object -First 1)) {
+            throw "No Arabic text in the $Mode accessibility tree"
+        }
+        "PASS: Arabic labels in $Mode"
+        return
     }
     "nodes=$($all.Count)"
     foreach ($node in $all) {

@@ -223,7 +223,7 @@ impl Form {
 impl Render for Form {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::LABEL_INDEX.with(|n| n.set(0));
-        let mut d = div().on_key_down(accessibility::dialog_tab).size_full().relative().bg(material::background(w, cx)).font_family(ui_face())
+        let mut d = div().on_key_down(accessibility::dialog_tab).size_full().relative().bg(material::dialog_background(w, cx)).font_family(ui_face())
             .child(at(0.,0.,480.,42.).window_control_area(WindowControlArea::Drag))
             .child(strong(txt(20.,21.,438.,L::t("about.bug"),14.,INK)))
             .child(at(0.,42.,524.,1.).bg(rgb(EDGE)))

@@ -78,7 +78,7 @@ export type AirState =
 export type QuickMode = 'concurrent' | 'dedicated' | 'ondemand' | 'off';
 export type ReceiveMode = 'off' | 'contacts' | 'everyone';
 export type DeviceView = 'radar' | 'list' | 'grid';
-export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'desktop';
+export type DeviceKind = 'camera' | 'phone' | 'tablet' | 'laptop' | 'desktop';
 
 /** What became of the last send to a device ("" when idle). */
 export type DeviceSendState = '' | 'asking' | 'sending' | 'finishing' | 'sent' | 'declined' | 'failed';

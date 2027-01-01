@@ -1,9 +1,10 @@
 [package]
 name = "nekodrop-mcp"
-version = "3.8.8"
+version = "3.9.3"
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+nekodrop-api = { path = "../nekodrop-api" }
 serde_json.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Time"] }

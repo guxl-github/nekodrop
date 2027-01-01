@@ -243,6 +243,13 @@ impl SupervisorInner {
                 wapi,
             )
         }
+        // Only the wifi-connect dispatch creates this marker. Deferred scans
+        // retain it, but auto-selection, inherited scans and retries do not.
+        let windows_wpa = if !auto && cmd["manualSelection"] == true {
+            crate::wlan::manual_windows_wpa(&security)
+        } else {
+            None
+        };
         self.rt.net = Some(WlanNetwork {
             ssid: ssid.into(),
             bssid: ap.bssid,
@@ -251,7 +258,7 @@ impl SupervisorInner {
             windows_gcmp256: false,
             eap_profile: None,
             wep: None,
-            windows_wpa: None,
+            windows_wpa,
             passphrase: pass,
             psk_hex: psk,
             open,

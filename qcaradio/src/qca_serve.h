@@ -12,11 +12,46 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
 
+struct StaConfig;
+class WifiStation;
+
 namespace qca {
+
+class QcaStation;
+
+struct StdinCommand {
+  enum class Kind : uint8_t {
+    Rejoin = 0,
+    Scan = 1,
+    ScanBg = 2,
+  };
+  Kind kind = Kind::Scan;
+  std::vector<uint8_t> ssid;
+};
+
+struct StdinCommandQueue {
+  std::mutex mu;
+  std::deque<StdinCommand> items;
+
+  void push(StdinCommand cmd) {
+    std::lock_guard<std::mutex> lk(mu);
+    if (items.size() < 64u) items.push_back(std::move(cmd));
+  }
+
+  bool pop(StdinCommand &out) {
+    std::lock_guard<std::mutex> lk(mu);
+    if (items.empty()) return false;
+    out = std::move(items.front());
+    items.pop_front();
+    return true;
+  }
+};
 
 struct PipeDaemonConfig {
   uint16_t channel = 149;
@@ -24,6 +59,8 @@ struct PipeDaemonConfig {
   std::string country;
   uint32_t run_seconds = 0; /* 0 = run until Ctrl+C / stop_flag */
   std::string pipe_name = RADIO_LINK_PIPE_NAME;
+  std::string sta_config_path;  /* Concurrent Wi-Fi station config (--sta-config) */
+  StdinCommandQueue *stdin_cmds = nullptr;
   bool quiet_tx = false;
   bool tx_params_data = false;  /* experimental 0x284 (crashes on sustained 1490B TX!) */
   bool sw_retry_data = true;    /* software retry on NO_ACK (status=3) */
@@ -69,11 +106,41 @@ struct VdevRecoveryState {
 
   void reset(uint64_t now_ms);
   void note_rx(uint64_t rx_total, uint64_t now_ms, uint32_t &dp_noack_streak);
+  void note_suspended_interval(uint64_t duration_ms);
   void note_fw_fault(std::string reason);
   void clear_pending();
   void on_clean_rebuild(uint64_t now_ms, bool count_deaf_recover);
   VdevRecoveryAction evaluate(uint64_t now_ms, uint32_t dp_noack_streak, bool &is_fw_fault_out,
                               std::string &why_out) const;
+};
+
+/* Testable burst-MCC vdev=0 suspend/peek & idle discovery PSF pacing state machine. */
+struct BurstMccPolicy {
+  static constexpr uint64_t kPeekIntervalMs = 15000u;
+  static constexpr uint64_t kPeekHardMaxMs = 17000u;
+  static constexpr uint64_t kPeekWindowMs = 1500u;
+  static constexpr uint64_t kPeekPeerExtendMs = 4500u;
+  static constexpr uint64_t kIdlePsfPaceMs = 500u; /* 2 Hz while awake during Wi-Fi bursts */
+
+  uint64_t suspended_since_ms = 0u;
+  uint64_t resume_until_ms = 0u;
+  uint64_t last_psf_tx_ms = 0u;
+  bool in_peek_window = false;
+  bool peek_psf_sent = false;
+  bool peek_extended = false;
+
+  void on_suspend(uint64_t now_ms);
+  uint64_t on_resume(uint64_t now_ms, bool is_peek);
+  bool should_peek(uint64_t now_ms, uint32_t dp_inflight) const;
+  bool can_suspend(uint64_t now_ms) const;
+  bool peek_discovery_active(uint64_t now_ms) const {
+    return in_peek_window && peek_extended && now_ms < resume_until_ms;
+  }
+  bool should_pace_bcast_tx(bool is_awdl_action, bool vdev_suspended, bool mcc_active,
+                            bool wifi_burst_now, bool awdl_data_busy, bool has_ready_peer,
+                            uint64_t now_ms) const;
+  void note_psf_sent(uint64_t now_ms);
+  void note_peek_peer_action(uint64_t now_ms);
 };
 
 struct PendingRxBaEntry {
@@ -167,8 +234,29 @@ ServeWaitDecision decide_serve_wait(uint32_t poll_work, uint32_t tx_reqs, uint32
                                     uint64_t next_retry_due_ms, uint64_t now_ms,
                                     uint32_t &idle_spins);
 
+/* Pure helper: classify AP security string from beacon/probe-response IEs
+ * matching NekoDropService's `event: bss` format. */
+std::string format_bss_security(std::span<const uint8_t> ies, uint16_t capability);
+
+/* Bind QcaStation callbacks onto QcaDpTxSession with null-safe guards, and detach them
+ * when concurrent STA setup fails or tears down so late HTT / TX completions never
+ * dereference a reset QcaStation while AWDL keeps running. */
+void attach_sta_dptx_callbacks(QcaDpTxSession &dptx, std::unique_ptr<QcaStation> &qca_sta);
+void detach_sta_dptx_callbacks(QcaDpTxSession &dptx, std::unique_ptr<QcaStation> &qca_sta);
+bool start_concurrent_sta_session(PostReadyContext &ctx, QcaDpTxSession &dptx,
+                                  const std::string &sta_config_path,
+                                  std::unique_ptr<QcaStation> &qca_sta,
+                                  std::unique_ptr<::WifiStation> &wifi_sta,
+                                  ::StaConfig &loaded_cfg_out, bool &fw_crashed_out,
+                                  const LogFn &log = {});
+
 /* Blocks until stop_flag becomes true, run_seconds expires, or firmware crashes. */
 bool run_pipe_daemon(PostReadyContext &ctx, const PipeDaemonConfig &cfg,
                      std::atomic<bool> &stop_flag, std::string &error, const LogFn &log = {});
+
+/* Live hardware diagnostic: bring up AWDL vdev=0 + run multi-channel WMI_START_SCAN +
+ * test dual-VDEV STA (vdev=1) coexistence on 2.4 GHz DBS, 5 GHz same-ch, and 5 GHz MCC. */
+bool run_dual_vdev_probe(PostReadyContext &ctx, uint16_t awdl_channel, std::string &error,
+                         const LogFn &log = {});
 
 } // namespace qca

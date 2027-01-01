@@ -104,8 +104,9 @@ public sealed partial class Supervisor
 
     void DispatchRadioEvent(RadioControlEvent ev, int generation)
     {
-        // Off-bus fault applies even from a stopping radio so the card is not handed back unchecked (#338).
-        if (ev is RadioFaultEvent { Kind: "off_bus" })
+        // Critical register/cleanup faults apply even from a stopping radio;
+        // the card must not be handed back unchecked (#338).
+        if (ev is RadioFaultEvent { Kind: "off_bus" or "register_io" or "shutdown_cleanup" })
         {
             lock (_lock)
                 if (!_cfg.CardOffBus) { _cfg.CardOffBus = true; _cfg.Save(); }

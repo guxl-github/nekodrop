@@ -326,13 +326,27 @@ void MtkDevice::log(const std::string &msg) {
  * Register Address Translation & Access
  * -------------------------------------------------------------------------- */
 uint32_t MtkDevice::remap_l1(uint32_t addr) {
+  if (_proxy.failed() || !_register_error.empty()) return 0;
   const uint32_t offset = addr & MT_HIF_REMAP_L1_OFFSET;
   const uint32_t base = (addr >> 16) & 0xffffu;
   if (_l1_base != base) {
     uint32_t cur = _proxy.read32(MT_HIF_REMAP_L1);
+    if (_proxy.failed()) return 0;
+    if (cur == UINT32_MAX || cur == 0xdeadfeedu) {
+      _register_error = "register proxy I/O failed: register mapping is unreadable (L1=" + hex32(cur) + ")";
+      log(_register_error);
+      return 0;
+    }
     cur = (cur & ~MT_HIF_REMAP_L1_MASK) | field_prep(MT_HIF_REMAP_L1_MASK, base);
-    _proxy.write32(MT_HIF_REMAP_L1, cur);
-    (void)_proxy.read32(MT_HIF_REMAP_L1); /* flush posted write */
+    if (!_proxy.write32(MT_HIF_REMAP_L1, cur)) return 0;
+    const uint32_t selected = _proxy.read32(MT_HIF_REMAP_L1); /* flush posted write */
+    if (_proxy.failed()) return 0;
+    if (selected == UINT32_MAX || selected == 0xdeadfeedu ||
+        field_get(MT_HIF_REMAP_L1_MASK, selected) != base) {
+      _register_error = "register proxy I/O failed: register mapping is unreadable (L1 readback=" + hex32(selected) + ")";
+      log(_register_error);
+      return 0;
+    }
     _l1_base = base;
   }
   return MT_HIF_REMAP_BASE_L1 + offset;
@@ -355,33 +369,51 @@ uint32_t MtkDevice::translate_addr(uint32_t addr) {
 }
 
 uint32_t MtkDevice::rr(uint32_t addr) {
-  return _proxy.read32(translate_addr(addr));
+  if (_proxy.failed() || !_register_error.empty()) return UINT32_MAX;
+  const uint32_t off = translate_addr(addr);
+  if (_proxy.failed() || !_register_error.empty()) return UINT32_MAX;
+  return _proxy.read32(off);
 }
 
 void MtkDevice::wr(uint32_t addr, uint32_t val) {
-  _proxy.write32(translate_addr(addr), val);
+  if (_proxy.failed() || !_register_error.empty()) return;
+  const uint32_t off = translate_addr(addr);
+  if (_proxy.failed() || !_register_error.empty()) return;
+  _proxy.write32(off, val);
 }
 
 void MtkDevice::rmw(uint32_t addr, uint32_t mask, uint32_t val) {
+  if (_proxy.failed() || !_register_error.empty()) return;
   const uint32_t off = translate_addr(addr);
+  if (_proxy.failed() || !_register_error.empty()) return;
   uint32_t cur = _proxy.read32(off);
+  if (_proxy.failed()) return;
+  if (addr == MT_WFSYS_SW_RST_B && (cur == UINT32_MAX || cur == 0xdeadfeedu)) {
+    _register_error = "register proxy I/O failed: invalid WFSYS reset register " + hex32(cur);
+    log(_register_error);
+    return;
+  }
   cur = (cur & ~mask) | val;
   _proxy.write32(off, cur);
 }
 
 uint32_t MtkDevice::l1_rr(uint32_t addr) {
-  return _proxy.read32(remap_l1(addr));
+  const uint32_t off = remap_l1(addr);
+  if (_proxy.failed() || !_register_error.empty()) return UINT32_MAX;
+  return _proxy.read32(off);
 }
 
 void MtkDevice::l1_wr(uint32_t addr, uint32_t val) {
-  _proxy.write32(remap_l1(addr), val);
+  const uint32_t off = remap_l1(addr);
+  if (_proxy.failed() || !_register_error.empty()) return;
+  _proxy.write32(off, val);
 }
 
 bool MtkDevice::poll_reg(uint32_t addr, uint32_t mask, uint32_t want, unsigned timeout_ms) {
   const uint64_t deadline = now_ms() + timeout_ms;
   for (;;) {
     const uint32_t v = rr(addr);
-    if (_proxy.failed()) return false;
+    if (_proxy.failed() || !_register_error.empty()) return false;
     if (v != 0xdeadfeedu && v != 0xffffffffu && (v & mask) == want) return true;
     if (now_ms() >= deadline) return false;
     plat::sleep_ms(1);
@@ -401,6 +433,13 @@ static const char *const kRecoveryPowerCycle =
  * device is off the bus, not merely asleep or owned by the firmware. */
 bool MtkDevice::off_bus() {
   const uint32_t pm = _proxy.read32(MT_PCIE_MAC_PM);
+  // These BAR offsets need no remap writes. Keep a physical all-ones diagnosis
+  // possible even when the guarded L1 selector has already stopped access.
+  if (pm == UINT32_MAX && !_proxy.failed()) {
+    const uint32_t mapping = _proxy.read32(MT_HIF_REMAP_L1);
+    const uint32_t command = _proxy.read32(MT_PCIE_MAC_CFG_COMMAND);
+    if (mapping == UINT32_MAX && command == UINT32_MAX && !_proxy.failed()) return true;
+  }
   const uint32_t lpctl = rr(MT_CONN_ON_LPCTL);
   const uint32_t rst = rr(MT_WFSYS_SW_RST_B);
   const bool all_ones = pm == 0xffffffffu && lpctl == 0xffffffffu && rst == 0xffffffffu;
@@ -410,13 +449,16 @@ bool MtkDevice::off_bus() {
     log("card check: PCIe_PM=" + hex32(pm) + " LPCTL=" + hex32(lpctl) +
         " WFSYS_RST=" + hex32(rst) + " proxy_error=" + std::to_string(_proxy.error_code()));
   }
-  return all_ones && !_proxy.failed();
+  return all_ones && !_proxy.failed() && _register_error.empty();
 }
 
 bool MtkDevice::proxy_error(std::string &error) const {
-  if (!_proxy.failed()) return false;
-  error = "register proxy I/O failed (Windows error " + std::to_string(_proxy.error_code()) + ")";
-  return true;
+  if (_proxy.failed()) {
+    error = "register proxy I/O failed (Windows error " + std::to_string(_proxy.error_code()) + ")";
+    return true;
+  }
+  if (!_register_error.empty()) { error = _register_error; return true; }
+  return false;
 }
 
 bool MtkDevice::clear_close_ops() {
@@ -438,7 +480,7 @@ bool MtkDevice::log_power_state(const char *stage) {
   log(std::string(stage) + ": PCIe_PM=" + hex32(pm) + " LPCTL=" + hex32(lpctl) +
       " WFSYS_RST=" + hex32(rst) + " DMA=" + hex32(dma) + " DMA_EXT=" + hex32(ext) +
       " proxy_error=" + std::to_string(_proxy.error_code()));
-  if (pm == 0xffffffffu && lpctl == 0xffffffffu && rst == 0xffffffffu && !_proxy.failed()) {
+  if (pm == UINT32_MAX && !_proxy.failed() && off_bus()) {
     log(kOffBus);
     return false;
   }
@@ -479,6 +521,7 @@ bool MtkDevice::driver_own(std::string &error, bool allow_reset_recovery) {
   log("driver own initial: PCIe_PM=" + hex32(pm) + " LPCTL=" + hex32(lpctl) +
       " WFSYS_RST=" + hex32(rst) + " proxy_error=" + std::to_string(_proxy.error_code()));
   if (already_owned && !_proxy.failed()) return true;
+  if (pm == UINT32_MAX && !_proxy.failed() && off_bus()) { error = kOffBus; return false; }
   if (proxy_error(error)) return false;
   if (pm == 0xffffffffu && lpctl == 0xffffffffu && rst == 0xffffffffu) {
     error = kOffBus;
@@ -531,10 +574,24 @@ bool MtkDevice::wfsys_reset(std::string &error) {
     MtkDevice &device;
     RegProxy &proxy;
     uint32_t &remap;
-    bool failed() const { return proxy.failed(); }
+    unsigned writes = 0;
+    bool failed() const { return proxy.failed() || !device._register_error.empty(); }
     void invalidate_remap() { remap = 0xffffffffu; }
-    void clear(uint32_t address, uint32_t bits) { device.clear(address, bits); }
-    void set(uint32_t address, uint32_t bits) { device.set(address, bits); }
+    uint32_t read(uint32_t address) {
+      const uint32_t value = device.rr(address);
+      device.log(std::string("WFSYS reset before ") + (writes ? "release" : "assert") +
+                 ": value=" + hex32(value));
+      if (!proxy.failed() && device._register_error.empty() &&
+          (value == UINT32_MAX || value == 0xdeadfeedu))
+        device._register_error = "register proxy I/O failed: invalid WFSYS reset register " + hex32(value);
+      return value;
+    }
+    void write(uint32_t address, uint32_t value) {
+      device.log(std::string("WFSYS reset ") + (writes ? "release" : "assert") +
+                 ": value=" + hex32(value));
+      device.wr(address, value);
+      ++writes;
+    }
     bool poll_reg(uint32_t address, uint32_t mask, uint32_t want, unsigned timeout) {
       return device.poll_reg(address, mask, want, timeout);
     }
@@ -546,7 +603,6 @@ bool MtkDevice::wfsys_reset(std::string &error) {
   /* 2 s, not 500 ms: an MT7921 taken back after an idle spell was still at RST=1 then (#338).
    * A card that is ready sooner is not held up. */
   if (!reset_wfsys(regs)) {
-    if (proxy_error(error)) return false;
     if (off_bus()) {
       error = kOffBus;
       return false;
@@ -561,6 +617,7 @@ bool MtkDevice::wfsys_reset(std::string &error) {
 bool MtkDevice::probe(std::string &error, bool verify_cleanup) {
   if (!_proxy.is_open()) {
     if (!_proxy.open(error)) return false;
+    _register_error.clear();
   }
 
   log("regproxy opened: PCI " + hex32((_proxy.vendor() << 16) | _proxy.device()) +
@@ -623,7 +680,7 @@ bool MtkDevice::probe(std::string &error, bool verify_cleanup) {
     if (bound & (1u << 7)) _chip_id = 0x7920;
   }
   _hw_rev = l1_rr(MT_HW_REV) & 0xffu;
-  const uint32_t pcie_cmd = _proxy.read32(0x11004);
+  const uint32_t pcie_cmd = _proxy.read32(MT_PCIE_MAC_CFG_COMMAND);
   const uint32_t pcie_pm = _proxy.read32(MT_PCIE_MAC_PM);
   log("MTK chip_id=" + hex32(_chip_id) + " hw_rev=" + hex32(_hw_rev) +
       " pcie_cfg_cmd=" + hex32(pcie_cmd) + " pcie_pm=" + hex32(pcie_pm));
@@ -985,7 +1042,7 @@ bool MtkDevice::tx_ring_push(Ring &r, const void *data, size_t len, bool wait_do
             " int_sta=" + hex32(rr(MT_WFDMA0_HOST_INT_STA)) +
             " dmashdl=" + hex32(rr(MT_DMASHDL_SW_CONTROL)) +
             " hif_misc=" + hex32(rr(MT_WFDMA_EXT_CSR_HIF_MISC)) +
-            " pcie_sta=" + hex32(_proxy.read32(0x11004)) +
+            " pcie_sta=" + hex32(_proxy.read32(MT_PCIE_MAC_CFG_COMMAND)) +
             " pcie_devsta=" + hex32(_proxy.read32(0x11088)));
         return false;
       }
@@ -4016,7 +4073,8 @@ bool MtkDevice::close(bool suspend) {
       const bool responsive = can_reset && log_power_state(
           attempted_reset ? "shutdown after WFSYS" : "shutdown without WFSYS");
       clean = dma_idle && (suspend || reset) && responsive;
-      if (reset || (suspend && clean) || (!responsive && !_proxy.failed())) {
+      const bool card_off_bus = !responsive && off_bus();
+      if (reset || (suspend && clean) || card_off_bus) {
         /* A completed reset, a verified DMA stop for suspend, or verified
          * off-bus samples make replay unnecessary. Keep emergency operations
          * armed when DMA or register I/O remains uncertain. */

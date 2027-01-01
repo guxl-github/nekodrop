@@ -1375,6 +1375,9 @@ bool IwxDevice::open(const Options &options, std::string &error) {
     stop();
     return false;
   }
+  _log(std::string("station: TKIP firmware support ") + (sta_tkip() ? "yes" : "no") +
+       " (MIC keys " + (_fw.has_api(kFwApiTkipMicKeys) ? "yes" : "no") +
+       ", receive validation " + (_fw.has_api(kFwApiDeprecateTtak) ? "yes" : "no") + ")");
   return true;
 }
 

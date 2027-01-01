@@ -245,8 +245,23 @@ pub struct Service {
     pub text: String,
 }
 
+// This codec stores DNS names as dot-separated strings. Keep the entire
+// display name in one label and never slice through a UTF-8 scalar.
+fn instance_label(display: &str, suffix: &str) -> String {
+    let mut label = display.trim().replace('.', "-");
+    if label.trim_matches('-').is_empty() {
+        label = "nekodrop".into();
+    }
+    let mut end = label.len().min(63 - suffix.len());
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{suffix}", label[..end].trim_end())
+}
+
 impl Service {
     pub fn new(service_type: &str, instance: &str, host: &str, address: Ipv6Addr, port: u16, text: &str) -> Self {
+        let instance = instance_label(instance, "");
         Service {
             type_name: service_type.into(),
             instance_name: format!("{instance}.{service_type}"),
@@ -255,6 +270,25 @@ impl Service {
             port,
             text: text.into(),
         }
+    }
+
+    // Same display name from a different SRV owner: use our stable
+    // service ID, not the peer's data. Ignore echoes and goodbye records.
+    fn disambiguate(&mut self, packet: &[u8]) -> bool {
+        let owner = self.instance_name.to_lowercase();
+        let host = self.host_name.to_lowercase();
+        if !response_records(packet).into_iter().any(|(name, _, ttl, value)| {
+            name == owner && ttl != 0 && matches!(value, Value::Srv(target, _) if target != host)
+        }) {
+            return false;
+        }
+        let id: String = host.chars().take_while(|c| *c != '.')
+            .filter(char::is_ascii_alphanumeric).take(12).collect();
+        let Some(label) = self.instance_name.split('.').next() else { return false };
+        let suffix = format!("-{id}");
+        if id.is_empty() || label.ends_with(&suffix) { return false; }
+        self.instance_name = format!("{}.{}", instance_label(label, &suffix), self.type_name);
+        true
     }
 
     fn names(&self) -> [String; 3] {
@@ -410,7 +444,8 @@ pub async fn announce(
     service.address = initial_addr;
     let mut address = Some(address);
     let mut announcement = service.response(true);
-    let names = service.names();
+    let mut names = service.names();
+    let mut renamed = false;
     let host = service.host_name.to_lowercase();
     let mut last_announce: Option<Instant> = None;
     let mut repeat_at: Option<Instant> = None;
@@ -504,6 +539,15 @@ pub async fn announce(
             // in-process Browser does not miss peers answering QU queries.
             link.works(index);
             forward_response(index, *src.ip(), &buf[..n]);
+            if !renamed && service.disambiguate(&buf[..n]) {
+                renamed = true;
+                names = service.names();
+                announcement = service.response(true);
+                last_announce = None;
+                recent.clear();
+                // No goodbye for the old shared name: that would evict
+                // the other receiver from the camera's cache as well.
+            }
             continue;
         }
         let (raw, any_qu) = questions(&buf[..n]);
@@ -1006,6 +1050,39 @@ mod tests {
         l.works(1);
         assert!(!l.faulted() && !l.paused());
     }
+    #[test]
+    fn camera_fallback_names_round_trip_and_resolve_conflicts() {
+        let ty = "_airdrop._tcp.local";
+        let a: Ipv6Addr = "fe80::10".parse().unwrap();
+        let b: Ipv6Addr = "fe80::11".parse().unwrap();
+        for display in ["haoPC".to_owned(), "A.B".into(), "长📷".repeat(32)] {
+            let mut local = Service::new(ty, &display, "001122334455.local", a, 8771, "flags=1019");
+            let other = Service::new(ty, &display, "556677889900.local", b, 8772, "flags=1019");
+            let label = local.instance_name.strip_suffix(&format!(".{ty}")).unwrap();
+            assert!(!label.contains('.') && label.len() <= 63);
+            if display == "haoPC" { assert_eq!(label, "haoPC"); }
+            if display == "A.B" { assert_eq!(label, "A-B"); }
+            let own = local.response(true);
+            assert!(!local.disambiguate(&own));
+            assert!(!local.disambiguate(&other.response(false)));
+            assert!(local.disambiguate(&other.response(true)));
+            assert!(!local.disambiguate(&other.response(true)));
+            assert!(local.instance_name.contains("-001122334455."));
+            let key = local.names()[1].clone();
+            let q = query(&[(local.instance_name.clone(), TYPE_SRV)]);
+            assert!(questions(&q).0.contains(&(key.clone(), TYPE_SRV)));
+            let wire = local.response(true);
+            assert!(response_records(&wire).iter().any(|(n, _, _, v)|
+                n == &key && matches!(v, Value::Srv(_, 8771))));
+            let mut cache = Instances::new(ty);
+            cache.feed(&other.response(true), b);
+            cache.feed(&wire, a);
+            let devices = cache.devices(Duration::from_secs(20));
+            assert_eq!(devices.get(&a), Some(&8771));
+            assert_eq!(devices.get(&b), Some(&8772));
+        }
+    }
+
     #[test]
     fn service_round_trip() {
         let a: Ipv6Addr = "fe80::1234".parse().unwrap();

@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{BOOL, HWND, POINT};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::SHQueryUserNotificationState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+    GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
     IsWindowVisible, EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_CAPTURESTART,
     EVENT_SYSTEM_DRAGDROPSTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
     GUITHREADINFO, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
@@ -54,10 +54,26 @@ fn class_name_of(hwnd: HWND) -> String {
     }
 }
 
+// Fallback polling does not inherit WINEVENT_SKIPOWNPROCESS.
+fn external_window(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+    pid != 0 && pid != std::process::id()
+}
+
 fn has_visible_sys_drag_image() -> bool {
+    // A hidden drag image from an earlier shell operation may be first in Z order.
     unsafe {
-        if let Ok(hwnd) = FindWindowW(windows::core::w!("SysDragImage"), None) {
-            return !hwnd.0.is_null() && IsWindowVisible(hwnd) != BOOL(0);
+        for class in [windows::core::w!("SysDragImage"), windows::core::w!("DragWindow")] {
+            let mut after = HWND::default();
+            for _ in 0..32 {
+                let Ok(hwnd) = windows::Win32::UI::WindowsAndMessaging::FindWindowExW(
+                    HWND::default(), after, class, None,
+                ) else { break };
+                if hwnd.0.is_null() || hwnd == after { break; }
+                if IsWindowVisible(hwnd) != BOOL(0) && external_window(hwnd) { return true; }
+                after = hwnd;
+            }
         }
     }
     false
@@ -70,7 +86,8 @@ fn has_ole_capture_on_thread(tid: u32) -> bool {
     };
     unsafe {
         if GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndCapture.0.is_null() {
-            return is_ole_capture_class(&class_name_of(info.hwndCapture));
+            return external_window(info.hwndCapture)
+                && is_ole_capture_class(&class_name_of(info.hwndCapture));
         }
     }
     false
@@ -259,7 +276,7 @@ unsafe extern "system" fn win_event_proc(
     });
 }
 
-/// STA-thread global drag watcher driven by `SetWinEventHook` + 60 ms poll tick.
+/// STA-thread global drag watcher driven by `SetWinEventHook` + host poll tick.
 pub struct DragWatcher {
     inner: Rc<RefCell<WatcherInner>>,
     hooks: [HWINEVENTHOOK; 3],
@@ -323,6 +340,27 @@ impl DragWatcher {
         };
 
         Self { inner, hooks }
+    }
+
+    // Recover a missed capture notification, but never infer a drag from
+    // button state alone (selection, window resize and scrolling use it too).
+    pub fn recover_drag(&self) {
+        if !any_drag_button_down() { return; }
+        if let Ok(mut g) = self.inner.try_borrow_mut() {
+            if g.disposed || g.active || g.candidate || g.moving() {
+                return;
+            }
+            let image = has_visible_sys_drag_image();
+            if (!image && !is_ole_capture_active(0)) || g.is_suppressed() {
+                return;
+            }
+            if image {
+                g.activate_drag();
+            } else {
+                // Capture by itself is not enough: apply the normal movement/time gates.
+                g.begin_candidate(0);
+            }
+        }
     }
 
     pub fn needs_poll(&self) -> bool {

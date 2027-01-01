@@ -753,8 +753,7 @@ bool IwxDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16
 
 bool IwxDevice::sta_tkip() const {
   // Gen2 hardware verifies Michael in firmware. Older key APIs need host TTAK updates.
-  constexpr unsigned kDeprecateTtak = 41;
-  return use_mld() || (_fw.has_api(IWX_UCODE_TLV_API_TKIP_MIC_KEYS) && _fw.has_api(kDeprecateTtak));
+  return use_mld() || fw_supports_tkip(_fw.ucode_api);
 }
 
 bool IwxDevice::sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite) {

@@ -5,6 +5,8 @@ members = [
     "crates/nekodrop-flclash-shim",
     "crates/nekodrop-gpui",
     "crates/nekodrop-mcp",
+    "crates/nekodrop-api",
+    "crates/nekodrop-sdk",
     "crates/nekodrop-mta",
     "crates/nekodrop-mtav1",
     "crates/nekodrop-xiaomi",

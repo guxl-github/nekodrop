@@ -84,6 +84,12 @@ public:
   virtual const StaParams &sta_params() const = 0;
   /* Experimental Wi-Fi 6 station: the card and firmware can join as HE. */
   virtual bool sta_he_capable() const { return false; }
+  /* Hardware RX A-MSDU de-aggregation support (safe to accept A-MSDU in ADDBA response). */
+  virtual bool sta_rx_amsdu_capable() const { return false; }
+  /* Maximum RX Block Ack window supported by hardware reorder engine (64 legacy, up to 256 HE). */
+  virtual uint16_t sta_rx_ba_max_window() const { return 64u; }
+  /* 5 GHz 160 MHz channel bandwidth support (VHT160 / HE160). */
+  virtual bool sta_160mhz_capable() const { return false; }
   /* Takes the associated link off the air (true) and back (false), so the
    * radio stays on AWDL's channel; sta_transmit fails meanwhile. False:
    * the backend cannot, or the firmware refused. */
@@ -170,9 +176,36 @@ public:
   void sta_leave() override { _dev.sta_leave(); }
   const StaParams &sta_params() const override { return _dev.sta_params(); }
   bool sta_he_capable() const override { return _dev.sta_he_capable(); }
+  bool sta_rx_amsdu_capable() const override { return rx_amsdu_impl(_dev, 0); }
+  uint16_t sta_rx_ba_max_window() const override { return rx_ba_max_win_impl(_dev, 0); }
+  bool sta_160mhz_capable() const override { return width160_impl(_dev, 0); }
   bool sta_pause(bool pause) override { return _dev.sta_pause(pause); }
 
 private:
+  template <class D>
+  static auto rx_amsdu_impl(const D &d, int) -> decltype(d.sta_rx_amsdu_capable()) {
+    return d.sta_rx_amsdu_capable();
+  }
+  template <class D>
+  static bool rx_amsdu_impl(const D &, long) {
+    return false;
+  }
+  template <class D>
+  static auto rx_ba_max_win_impl(const D &d, int) -> decltype(d.sta_rx_ba_max_window()) {
+    return d.sta_rx_ba_max_window();
+  }
+  template <class D>
+  static uint16_t rx_ba_max_win_impl(const D &, long) {
+    return 64u;
+  }
+  template <class D>
+  static auto width160_impl(const D &d, int) -> decltype(d.sta_160mhz_capable()) {
+    return d.sta_160mhz_capable();
+  }
+  template <class D>
+  static bool width160_impl(const D &, long) {
+    return false;
+  }
   template <class D>
   static auto keys_before_m4_impl(const D &d, int) -> decltype(d.sta_keys_before_m4()) { return d.sta_keys_before_m4(); }
   template <class D>

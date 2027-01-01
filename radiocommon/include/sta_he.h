@@ -64,8 +64,9 @@ struct ApHe {
   bool cap = false, op = false, mu_edca = false;
   uint8_t mac[6] = {};
   uint8_t phy[11] = {};
-  uint16_t rx_mcs80 = 0xffff; /* the AP's receive map at <= 80 MHz */
-  uint8_t ppe[25] = {};       /* PPE thresholds, if phy[6] says present */
+  uint16_t rx_mcs80 = 0xffff;  /* the AP's receive map at <= 80 MHz */
+  uint16_t rx_mcs160 = 0xffff; /* the AP's receive map at 160 MHz (when phy[0] & kPhy0Width160In5) */
+  uint8_t ppe[25] = {};        /* PPE thresholds, if phy[6] says present */
   uint8_t ppe_len = 0;
   uint32_t op_params = 0;     /* HE Operation parameters + BSS color info */
   uint8_t mu_edca_rec[12] = {}; /* BE, BK, VI, VO: ACI/AIFSN, ECWmin/max, timer */
@@ -91,6 +92,8 @@ inline size_t ppe_size(uint8_t header, const uint8_t phy[11]) {
 /* HE Capabilities body after the extension ID; false if malformed. */
 inline bool parse_cap(const uint8_t *v, size_t n, ApHe &ap) {
   ap.cap = false;
+  ap.rx_mcs80 = 0xffff;
+  ap.rx_mcs160 = 0xffff;
   ap.ppe_len = 0;
   if (n < 6 + 11 + 4) return false;
   std::memcpy(ap.mac, v, 6);
@@ -100,6 +103,9 @@ inline bool parse_cap(const uint8_t *v, size_t n, ApHe &ap) {
   if (ap.phy[0] & kPhy0Width8080In5) mcs += 4;
   if (n < 17 + mcs) return false;
   ap.rx_mcs80 = static_cast<uint16_t>(v[17] | v[18] << 8);
+  if (ap.phy[0] & kPhy0Width160In5) {
+    ap.rx_mcs160 = static_cast<uint16_t>(v[21] | v[22] << 8);
+  }
   if (ap.phy[6] & kPhy6PpePresent) {
     if (n <= 17 + mcs) return false;
     const size_t sz = ppe_size(v[17 + mcs], ap.phy);
@@ -159,6 +165,31 @@ inline size_t our_cap_element(uint8_t out[kOurCapElementSize], bool two_ss) {
     out[21 + 2 * k] = static_cast<uint8_t>(map >> 8);
   }
   return kOurCapElementSize;
+}
+
+/* Same HE Capabilities element extended with 160 MHz in 5 GHz (phy[0] bit 3 +
+ * 20/80-in-160 PPDU bits in phy[8] + 160 MHz RX/TX MCS maps). */
+constexpr size_t kOurCapElement160Size = 3 + 6 + 11 + 8;
+inline size_t our_cap_element_160(uint8_t out[kOurCapElement160Size], bool two_ss) {
+  const uint8_t mac[6] = {kMac0HtcHe, kMac1TfPad16us, kMac2Ba32, 0, kMac4AmsduInAmpdu, 0};
+  uint8_t phy[11] = {};
+  phy[0] = kPhy0Width40In24 | kPhy0Width4080In5 | kPhy0Width160In5;
+  phy[1] = kPhy1ClassA | kPhy1Ldpc;
+  phy[2] = kPhy2Ndp4xLtf32us;
+  phy[7] = kPhy7SuMu4xLtf08us;
+  phy[8] = 0x0c; /* 20MHz-in-160 + 80MHz-in-160 HE PPDU */
+  phy[9] = kPhy9NominalPad16us | kPhy9FullBwSuCompSigb | kPhy9FullBwSuNonCompSigb;
+  const uint16_t map = two_ss ? 0xfffa : 0xfffe; /* MCS 0-11 on 1 or 2 streams */
+  out[0] = 255;
+  out[1] = static_cast<uint8_t>(kOurCapElement160Size - 2);
+  out[2] = kExtHeCap;
+  std::memcpy(out + 3, mac, 6);
+  std::memcpy(out + 9, phy, 11);
+  for (int k = 0; k < 4; k++) { /* <=80 RX/TX, 160 RX/TX */
+    out[20 + 2 * k] = static_cast<uint8_t>(map);
+    out[21 + 2 * k] = static_cast<uint8_t>(map >> 8);
+  }
+  return kOurCapElement160Size;
 }
 
 /* TLC HE rate mask for one stream: the AP's receive map against ours (MCS

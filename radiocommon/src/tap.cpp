@@ -252,6 +252,7 @@ bool TapAdapter::write_eth(const uint8_t *da, const uint8_t *sa, uint16_t ethert
 bool TapAdapter::submit_buf(std::vector<uint8_t> &&frame) {
   if (!_write_threads) return write_one(std::move(frame), _write_ctx[0]);
   if (!_handle) return false;
+  bool was_empty = false;
   {
     std::lock_guard<std::mutex> lock(_write_mutex);
     if (_write_stop) return false;
@@ -263,33 +264,50 @@ bool TapAdapter::submit_buf(std::vector<uint8_t> &&frame) {
       _stat_drops.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
+    was_empty = _write_queue.empty();
     _write_queue.push_back(std::move(frame));
     const uint64_t qsz = static_cast<uint64_t>(_write_queue.size());
     uint64_t prev = _stat_queued_max.load(std::memory_order_relaxed);
     while (qsz > prev && !_stat_queued_max.compare_exchange_weak(prev, qsz, std::memory_order_relaxed)) {
     }
   }
-  _write_cv.notify_one();
+  if (was_empty) _write_cv.notify_one();
   return true;
 }
 
 void TapAdapter::write_loop(unsigned index) {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
   WriteCtx &ctx = _write_ctx[index];
+  std::vector<std::vector<uint8_t>> batch;
+  std::vector<std::vector<uint8_t>> reclaimed;
+  batch.reserve(64);
+  reclaimed.reserve(64);
   for (;;) {
-    std::vector<uint8_t> frame;
+    batch.clear();
     {
       std::unique_lock<std::mutex> lock(_write_mutex);
+      for (auto &buf : reclaimed) {
+        if (_free_pool.size() < kFreePoolMax && buf.capacity() <= 4096) {
+          buf.clear();
+          _free_pool.push_back(std::move(buf));
+        }
+      }
+      reclaimed.clear();
       _write_cv.wait(lock, [this] { return _write_stop || !_write_queue.empty(); });
       if (_write_stop && _write_queue.empty()) break;
-      frame = std::move(_write_queue.front());
-      _write_queue.pop_front();
+      for (size_t i = 0; i < 64 && !_write_queue.empty(); ++i) {
+        batch.push_back(std::move(_write_queue.front()));
+        _write_queue.pop_front();
+      }
     }
-    write_one(std::move(frame), ctx);
+    for (auto &frame : batch) {
+      write_one(std::move(frame), ctx, &reclaimed);
+    }
   }
 }
 
-bool TapAdapter::write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx) {
+bool TapAdapter::write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx,
+                           std::vector<std::vector<uint8_t>> *reclaimed) {
   if (!ctx.op) {
     ctx.op = std::make_unique<PendingOp>();
     ctx.op->event = CreateEventA(nullptr, TRUE, FALSE, nullptr);
@@ -327,7 +345,14 @@ bool TapAdapter::write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx) {
   }
   if (!leaked) {
     frame.swap(op->buf);
-    recycle_buf(std::move(frame));
+    if (reclaimed) {
+      if (frame.capacity() > 0 && frame.capacity() <= 4096) {
+        frame.clear();
+        reclaimed->push_back(std::move(frame));
+      }
+    } else {
+      recycle_buf(std::move(frame));
+    }
   }
   const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - started)

@@ -127,6 +127,15 @@ pub fn background(w: &mut Window, cx: &mut App) -> Rgba {
     root(w, cx, false)
 }
 
+/// Popups may lack a usable DWM backdrop. Sync the native chrome as usual,
+/// but always paint the theme's opaque background behind the dialog text.
+pub fn dialog_background(w: &mut Window, cx: &mut App) -> Rgba {
+    Rgba {
+        a: 1.,
+        ..background(w, cx)
+    }
+}
+
 pub fn root(w: &mut Window, cx: &mut App, floating: bool) -> Rgba {
     let style = skin::style().for_window(floating);
     // This state belongs to the rendered window (never a reused HWND). Reapply

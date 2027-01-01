@@ -255,7 +255,7 @@ impl Render for Prompt {
         let mut d = div()
             .relative()
             .size_full()
-            .bg(material::background(w, cx))
+            .bg(material::dialog_background(w, cx))
             .font_family(ui_face())
             .id("plugin-prompt").role(Role::Dialog).aria_label(string(v,"title").to_owned())
             .track_focus(&self.focus)

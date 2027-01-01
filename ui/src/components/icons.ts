@@ -18,6 +18,7 @@ export type IconName =
   | 'star-outline'
   | 'warning'
   | 'error'
+  | 'camera'
   | 'phone'
   | 'tablet'
   | 'laptop'
@@ -58,6 +59,7 @@ const ICONS: Record<IconName, string> = {
   'star-outline': `<path d="M8 1.6l1.9 4 4.4.5-3.3 3 .9 4.3L8 11.2l-3.9 2.2.9-4.3-3.3-3 4.4-.5z" ${S}/>`,
   warning: `<g ${S}><path d="M8 1.9l6.4 11.4H1.6z"/><path d="M8 6.3v3.3"/></g><circle cx="8" cy="11.5" r=".85" ${F}/>`,
   error: `<g ${S}><circle cx="8" cy="8" r="6.4"/><path d="M8 4.6v4.2"/></g><circle cx="8" cy="11" r=".85" ${F}/>`,
+  camera: `<g ${S}><path d="M2.6 4.7h2l1.2-2h4.4l1.2 2h2a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H2.6a1.4 1.4 0 0 1-1.4-1.4v-6a1.4 1.4 0 0 1 1.4-1.4Z"/><circle cx="8" cy="8.8" r="2.7"/></g>`,
   phone: `<g ${S}><rect x="4.3" y="1.4" width="7.4" height="13.2" rx="1.6"/><path d="M7 12.4h2"/></g>`,
   tablet: `<g ${S}><rect x="2.6" y="1.6" width="10.8" height="12.8" rx="1.6"/><path d="M7 12.3h2"/></g>`,
   laptop: `<g ${S}><rect x="3" y="3" width="10" height="7.4" rx="1"/><path d="M1.3 12.8h13.4"/></g>`,
@@ -92,9 +94,11 @@ export function iconSvg(name: IconName | string, size = 16): string {
   return wrap(inner, size);
 }
 
-/** The glyph for a DeviceKind ("desktop" | "laptop" | "tablet" | "phone"). */
+/** The glyph for a DeviceKind ("camera" | "desktop" | "laptop" | "tablet" | "phone"). */
 export function deviceKindIcon(kind: string, size = 16): string {
   switch (kind) {
+    case 'camera':
+      return iconSvg('camera', size);
     case 'desktop':
       return iconSvg('desktop', size);
     case 'laptop':

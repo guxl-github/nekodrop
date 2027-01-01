@@ -21,6 +21,7 @@
 
 #include <functional>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -121,6 +122,51 @@ struct BringupResult {
   std::string bdf_name;
   std::string error;
 };
+
+struct HwModeCap {
+  uint32_t id = 0;
+  uint32_t phy_map = 0;
+  uint32_t cfg_type = 0; /* lower 28 bits: 0=SINGLE, 1=DBS, 2=SBS_PASSIVE, 3=SBS, 4=DBS_SBS, 5=DBS_OR_SBS */
+};
+
+struct MacPhyFreqCap {
+  uint32_t hw_mode_id = 0;
+  uint32_t phy_id = 0;
+  uint32_t bands = 0;
+  uint32_t tlv_len = 0;
+  uint32_t low_2g = 0;
+  uint32_t high_2g = 0;
+  uint32_t low_5g = 0;
+  uint32_t high_5g = 0;
+};
+
+/* Parse HW_MODE_CAPABILITIES and MAC_PHY_CAPABILITIES freq ranges from
+ * WMI_SERVICE_READY_EXT_EVENT (0x4009) payload (after 4-byte event ID). */
+void parse_service_ready_ext_hw_modes(std::span<const uint8_t> body,
+                                      std::vector<HwModeCap> &modes_out,
+                                      std::vector<MacPhyFreqCap> &phys_out);
+
+/* Parse sbs_lower_band_end_freq (and optional hw_mode_id) from
+ * WMI_SERVICE_READY_EXT2_EVENT (0x4022) payload (after 4-byte event ID). */
+uint32_t parse_service_ready_ext2_sbs_freq(std::span<const uint8_t> body,
+                                           uint32_t *hw_mode_id_out = nullptr);
+
+/* Pick best advertised dual-MAC hw_mode_id for concurrent operation.
+ * When `want_dual_5g` is true and `phys` advertises a multi-PHY mode where >= 2 PHYs
+ * support 5 GHz (e.g. WCN7850 HBS/SBS mode 0x8 with two 5 GHz PHYs), prefer that mode
+ * for simultaneous 5 GHz + 5 GHz concurrency; otherwise prefer 2G+5G DBS
+ * (DBS_OR_SBS(5) > DBS_SBS(4) > DBS(1)), falling back to 1 (DBS). */
+uint32_t pick_dual_mac_hw_mode(const std::vector<HwModeCap> &modes,
+                               uint32_t *picked_cfg_out = nullptr,
+                               const std::vector<MacPhyFreqCap> &phys = {},
+                               bool want_dual_5g = false);
+
+/* True when firmware explicitly reports that `mode_id` splits `freq_a` and `freq_b`
+ * onto two distinct >=5 GHz PHYs (via sbs_lower_band_end_freq or non-overlapping
+ * per-PHY 5 GHz ranges). Prevents switching away from 2G+5G DBS when both 5 GHz
+ * channels share the same radio (e.g. HBS 5G+6G mode 0x8 on 5180+5745 MHz). */
+bool hw_mode_splits_5g_freqs(const std::vector<MacPhyFreqCap> &phys, uint32_t mode_id,
+                             uint32_t sbs_cutoff_mhz, uint16_t freq_a, uint16_t freq_b);
 
 /* Shadow register list for WCN7850 (29 UMAC + 7 CE = 36 entries, matches ath12k/QcProbe). */
 std::vector<uint32_t> build_wcn7850_shadow_list();

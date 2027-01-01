@@ -190,7 +190,7 @@ bool DpRuntime::setup_common(IQcaMmio &bus, IDmaHost &dma, uint32_t cmem_base_ad
   static const uint32_t kWbmRing[3] = {0, 2, 4};
   for (uint32_t i = 0; i < 3; ++i) {
     const uint32_t w = kWbmRing[i];
-    const RingSpec tcl = {"TCL_DATA", 24u + i, 8, 512, kTclBase + 0x900u + 0x78u * i,
+    const RingSpec tcl = {"TCL_DATA", 24u + i, 8, 1024, kTclBase + 0x900u + 0x78u * i,
                           kTclBase + 0x2000u + 8u * i, 12u + i, false, 1, 256};
     const RingSpec comp = {"WBM2SW_TXCOMP", 128u + w, 8, 32768, kWbmBase + 0xE08u + 0x78u * w,
                            kWbmBase + 0x30C8u + 8u * w, 21u + w, true, 256, 1000};

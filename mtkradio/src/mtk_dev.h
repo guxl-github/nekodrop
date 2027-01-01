@@ -348,6 +348,9 @@ private:
   uint32_t _chip_id = 0;
   uint32_t _hw_rev = 0;
   uint32_t _l1_base = 0xffffffffu;
+  // Successful IOCTLs can still return inaccessible register values. Latch
+  // critical mapping/reset failures so later cleanup cannot write through them.
+  std::string _register_error;
   uint8_t _mcu_seq = 0;
   uint16_t _tx_token = 0;
 

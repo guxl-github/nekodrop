@@ -49,7 +49,8 @@ nekodrop 自己驱动网卡，在同一张卡上开两个“虚拟接口”：�
 | WPA2/WPA3 企业网（802.1X） | 先在 Windows 连接，配置需指定受信任的根证书和服务器名。通过 Windows EAPHost 使用 EAP-TLS、PEAP-MSCHAPv2 或 TTLS，无需另填密码。用户口令认证须在配置中启用 Windows 登录凭据；192 位套件仅用 EAP-TLS。 |
 | GCMP-128 / GCMP-256 | 支持同时模式的 Intel IWM、IWX 和 MediaTek 后端 |
 | WAPI | 在 Wi-Fi 页面连接 WAPI-PSK。WAPI-CERT 需要管理员为每个接入点预置[机器证书配置](https://github.com/zheznanohana/nekodrop/blob/main/docs/WAPI.zh-CN.md)。 |
-| 静态 WEP（40/104 位）、WPA 或 WPA2 的 TKIP | 仅沿用 Windows 已连接的配置，TKIP 需要 Intel IWX 固件支持。新配置路由器时建议使用 WPA2-AES 或 WPA3。 |
+| WPA2-PSK 混合组密钥（单播 CCMP、组播 TKIP） | 仅本次手动选择时启用兼容策略，需网卡支持。普通保存网络自动重连不新增此策略。 |
+| 静态 WEP（40/104 位）、WPA 或 WPA2 的单播 TKIP | 仅沿用 Windows 已连接的配置，TKIP 需要 Intel IWX 固件支持。新配置路由器时建议使用 WPA2-AES 或 WPA3。 |
 | 需网页登录的校园网、酒店或机场网络 | 在 **Wi-Fi** 页面点「打开登录页」 |
 
 ### 为什么有的网卡只能连 5 GHz

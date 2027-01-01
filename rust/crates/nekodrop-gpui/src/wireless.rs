@@ -63,7 +63,7 @@ fn char_w(c: char, size: f32) -> f32 {
 }
 // Greedy wrap so longer translated sentences are not cut off by txt()'s ellipsis.
 fn wrap(cx: &App, text: &str, width: f32, size: f32) -> Vec<String> {
-    if thai::has_thai(text) {
+    if thai::needs_wrap(text) {
         return thai::wrap(cx, text.to_owned(), width, size).split('\n').map(str::to_owned).collect();
     }
     let mut out: Vec<String> = Vec::new();
@@ -105,9 +105,7 @@ fn wrap(cx: &App, text: &str, width: f32, size: f32) -> Vec<String> {
     if lines.is_empty() { vec![String::new()] } else { lines }
 }
 fn para(x: f32, y: f32, w: f32, lines: Vec<String>, size: f32, color: u32) -> Div {
-    div()
-        .absolute()
-        .left(px(x))
+    from_start(div().absolute(), x)
         .top(px(y))
         .w(px(w))
         .flex()
@@ -343,7 +341,7 @@ impl Ui {
         let (top_inset, bottom_inset) = self.nav_vertical_insets(cx);
         let top = top_inset + 44.;
         let viewport=(f32::from(w.viewport_size().height) - top_inset - bottom_inset - 52.).max(1.);
-        let root=d.child(at(16.,top - 32.,forms::WIDTH-32.,32.).flex().items_center()
+        let root=d.child(at(16.,top - 32.,forms::WIDTH-32.,32.).flex().when(rtl(), |d| d.flex_row_reverse()).items_center()
             .child(strong(label("Wi-Fi",20.,INK))));
         let pan = cx.listener(|ui, e: &ScrollEvent, w, cx| {
             #[cfg(windows)]
@@ -804,6 +802,7 @@ fn localize_wifi_error(raw: &str) -> String {
                     .role(Role::Group)
                     .aria_label(format!("{summary} · {dbm} dBm"))
                     .flex()
+                    .when(rtl(), |d| d.flex_row_reverse())
                     .items_center()
                     .gap(px(5.))
                     .child(
@@ -828,7 +827,11 @@ fn localize_wifi_error(raw: &str) -> String {
                 37.,
                 37.,
                 255.,
-                format!("{} · {dbm} dBm", security(sec)),
+                if rtl() {
+                    format!("{}\u{200f} · \u{202a}{dbm} dBm\u{202c}", security(sec))
+                } else {
+                    format!("{} · {dbm} dBm", security(sec))
+                },
                 11.,
                 SUB,
             ));

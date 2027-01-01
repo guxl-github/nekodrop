@@ -123,7 +123,7 @@
 - **Эффекты Windows Fluent и единая боковая панель:** нативная поддержка **Mica / Mica Alt / Acrylic** (с учётом системной прозрачности и высокой контрастности), мгновенное переключение Системная / Тёмная / Светлая тема, живая настройка скругления карточек и пакеты тем. Главная и Настройки объединены в одно плавно раскрывающееся окно, доступны радар / список / сетка и вид «как в Finder».
 - **Расширенные уведомления Windows:** предпросмотр фото, обложки видео, заголовки и превью ссылок Bilibili (`b23.tv`) и YouTube — принять, отклонить, открыть или скопировать можно прямо из уведомления.
 
-> Текущая стабильная версия — **v3.8.6**. Установка поверх предыдущей версии сохраняет настройки, учётные записи, историю и плагины. Прежний клиент WPF доступен в выпуске [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
+> Текущая стабильная версия — **v3.9.2**. Установка поверх предыдущей версии сохраняет настройки, учётные записи, историю и плагины. Прежний клиент WPF доступен в выпуске [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
 
 ## ИИ-ассистент · MCP ([v3.5.0 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0))
 
@@ -233,7 +233,7 @@
 | **Intel** | `iwmradio` | AC 8265 · 8000 family<br><sub>8086:24FD</sub> | По запросу 🧪 | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>Экспериментально: запуск, двусторонняя передача и возврат адаптера ещё не проверены на реальном 8265.</sub> |
 | **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0F7105B</sub> | По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#670](https://github.com/zheznanohana/nekodrop/issues/670)</sub> |
 | **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · 80001EAC</sub> | По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#743](https://github.com/zheznanohana/nekodrop/issues/743)</sub> |
-| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0E617AA</sub> | По запросу | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
+| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0E617AA</sub> | Одновременно / По запросу 🧪 | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
 
 **[Поддержка и тесты ↗](https://nekodrop.studiozhe.com/cards/?lang=ru)** · Поддерживается / В работе / Не поддерживается · 2026-12-26
 <!-- cards:end -->

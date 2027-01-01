@@ -171,6 +171,7 @@ jobs:
             -p nekodrop-airdrop -p nekodrop-cli -p nekodrop-contracts `
             -p nekodrop-flclash-link -p nekodrop-flclash-shim -p nekodrop-huaweishare `
             -p nekodrop-localsend -p nekodrop-mcp -p nekodrop-media `
+            -p nekodrop-api -p nekodrop-sdk `
             -p nekodrop-mta -p nekodrop-mtav1 -p nekodrop-plugin-host `
             -p nekodrop-plugin-sdk -p nekodrop-quickshare -p nekodrop-service `
             -p nekodrop-transfer -p nekodrop-xiaomi

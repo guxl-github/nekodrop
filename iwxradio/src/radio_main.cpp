@@ -586,7 +586,7 @@ int main(int argc, char **argv) {
     uint64_t input_frames = 0;
     sta_yield::ApWatch input_watch(iwx_input::kFrames, sta_yield::kClickWindowUS, sta_yield::kClickHoldUS);
     sta_yield::ApWatch click_watch(sta_yield::kClickBytes, sta_yield::kClickWindowUS, sta_yield::kClickHoldUS);
-    bool ap_busy_logged = false;
+    sta_yield::BusyNotice busy_notice;
     bool yield_announced = false;
     bool yield_he_noted = false;
     int8_t awdl_dbm = -127;
@@ -2260,16 +2260,6 @@ int main(int argc, char **argv) {
                                    : input_watch.tick(t, input_frames);
             if (be200_shared && !agg.bulk.bulk) interactive = false;
             ap_busy = (down && (!be200_shared || agg.bulk.bulk)) || interactive;
-            if (ap_busy != ap_busy_logged) {
-              ap_busy_logged = ap_busy;
-              if (!ap_busy)
-                log_line("station: the access point is quiet; back to 4.5 s AWDL bursts");
-              else if (be201_interactive)
-                log_line("station: Windows is sending; BE201 1500 ms AWDL bursts / 100 ms Wi-Fi visits");
-              else
-                log_line(interactive ? "station: Windows is sending; short AWDL bursts after BA warmup"
-                                     : "station: the access point is in use; a third of the air in 200 ms windows");
-            }
           }
           /* A peer that just opened its Block Ack session is climbing its rate
            * and A-MPDU depth; leave it a long window to do it in. */
@@ -2309,6 +2299,17 @@ int main(int argc, char **argv) {
                      std::to_string(yield.paused_us / 1000000) + " s paused, " +
                      std::to_string(sta->yield_dropped()) + " frames from Windows dropped");
           const bool on = yield.paused && sta->yielded();
+          if (busy_notice.announced && eligible && !ap_busy && !hold_for_ba)
+            log_line("station: the access point is quiet; back to 4.5 s AWDL bursts");
+          // Ignore BA negotiation, warmup and bounded Ma turns even if shorter than the base.
+          const bool busy_profile = !hold_for_ba && (be201_interactive || !ba_grace);
+          if (busy_notice.begin(eligible, ap_busy, on && busy_profile, yield.max_pause_us, busy_pause)) {
+            if (be201_interactive)
+              log_line("station: Windows is sending; BE201 1500 ms AWDL bursts / 100 ms Wi-Fi visits");
+            else
+              log_line(interactive ? "station: Windows is sending; short AWDL bursts after BA warmup"
+                                   : "station: the access point is in use; a third of the air in 200 ms windows");
+          }
           if (on != yield_announced) {
             yield_announced = on;
             log_line(std::string("event: wifi-yield ") + (on ? "on" : "off"));

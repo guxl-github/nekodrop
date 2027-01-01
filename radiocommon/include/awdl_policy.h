@@ -200,7 +200,8 @@ struct AddbaRequest {
 };
 
 /* A management action frame to `own`: category 3 (Block Ack), action 0. */
-inline bool parse_addba_request(const uint8_t *f, size_t length, const uint8_t *own, AddbaRequest *out) {
+inline bool parse_addba_request(const uint8_t *f, size_t length, const uint8_t *own, AddbaRequest *out,
+                                uint16_t max_window = kBaWindowMax) {
   if (!f || !own || !out || length < 33 || f[0] != 0xd0 || std::memcmp(f + 4, own, 6) || f[24] != 3 ||
       f[25] != 0)
     return false;
@@ -215,7 +216,8 @@ inline bool parse_addba_request(const uint8_t *f, size_t length, const uint8_t *
   out->amsdu = (params & 1U) != 0;
   out->immediate = (params & 2U) != 0;
   const uint16_t asked = params >> 6;
-  out->window = !asked || asked > kBaWindowMax ? kBaWindowMax : asked;
+  const uint16_t cap = max_window ? max_window : kBaWindowMax;
+  out->window = !asked || asked > cap ? cap : asked;
   out->ssn = seqctl >> 4;
   return true;
 }

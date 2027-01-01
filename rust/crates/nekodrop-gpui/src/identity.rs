@@ -741,9 +741,16 @@ impl Render for Login {
         } else {
             L::t("aid.signInHint")
         };
+        // The app-password form has only one field, so its longer hint can
+        // use the extra space without moving the status area or footer.
+        let hint_h = if self.app_password {
+            forms::height(cx, &hint, 384.).clamp(48., 104.)
+        } else {
+            48.
+        };
         let mut d = div()
             .size_full()
-            .bg(material::background(w, cx))
+            .bg(material::dialog_background(w, cx))
             .font_family(ui_face())
             .relative()
             .child(at(0., 0., 378., 39.).window_control_area(WindowControlArea::Drag))
@@ -757,7 +764,9 @@ impl Render for Login {
                 |_, w, _| w.remove_window(),
             ).aria_label(L::t("send.close")))
             .child(
-                at(18., 56., 384., 48.)
+                at(18., 56., 384., hint_h)
+                    .id("login-hint")
+                    .overflow_y_scroll()
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(rgb(SUB))
@@ -778,7 +787,7 @@ impl Render for Login {
                 continue;
             }
             let y = if self.app_password {
-                116.
+                56. + hint_h + 12.
             } else if self.code {
                 152.
             } else {
@@ -815,6 +824,24 @@ impl Render for Login {
             }
         }
         let busy = self.task.is_some();
+        let cancel = L::t("set.cancel");
+        let primary = if self.app_password {
+            L::t("aid.refresh")
+        } else if self.mac {
+            L::t("aid.import")
+        } else if self.code {
+            L::t("aid.verify")
+        } else {
+            L::t("aid.signIn")
+        };
+        let cancel_w = (pages::measure_text(cx, &cancel, 12., FontWeight::NORMAL) + 18.)
+            .ceil().clamp(58., 96.);
+        // Leave room for the export link on the sign-in and verification screens.
+        let actions_left = if self.mac || self.app_password { 16. } else { 182. };
+        let primary_w = (pages::measure_text(cx, &primary, 12., FontWeight::SEMIBOLD) + 18.)
+            .ceil().clamp(56., 404. - actions_left - cancel_w - 8.);
+        let primary_x = 404. - primary_w;
+        let cancel_x = primary_x - 8. - cancel_w;
         if busy {
             d = d
                 .child(at(18., end - 56., 384., 4.).bg(rgb(EDGE)))
@@ -837,36 +864,21 @@ impl Render for Login {
                     .border_color(rgb(EDGE)),
             )
             .child(click(
-                button(282., end + 11., 58., 34., L::t("set.cancel"), false),
+                button(cancel_x, end + 11., cancel_w, 34., cancel, false),
                 2,
                 cx,
                 |_, w, _| w.remove_window(),
             ).aria_label(L::t("send.close")))
             .child(click(
-                button(
-                    348.,
-                    end + 11.,
-                    56.,
-                    34.,
-                    if self.app_password {
-                        L::t("aid.refresh")
-                    } else if self.mac {
-                        L::t("aid.import")
-                    } else if self.code {
-                        L::t("aid.verify")
-                    } else {
-                        L::t("aid.signIn")
-                    },
-                    true,
-                )
-                .when(busy, |s| s.opacity(0.5)),
+                button(primary_x, end + 11., primary_w, 34., primary, true)
+                    .when(busy, |s| s.opacity(0.5)),
                 3,
                 cx,
                 |s, w, cx| s.submit(w, cx),
             ));
         if !self.mac && !self.app_password && !busy {
             d = d.child(click(
-                txt(26., end + 28., 148., L::t("aid.exportLog"), 12., SUB),
+                txt(26., end + 28., cancel_x - 26. - 8., L::t("aid.exportLog"), 12., SUB),
                 4,
                 cx,
                 |s, w, cx| s.start("appleid_export_log", Value::Null, w, cx),

@@ -112,6 +112,8 @@ Copy-Item rust/target/debug/examples/folder-drop.exe docs/plugins/folder-drop/ -
 
 用户改了设置，nekodrop 会重启模块，所以只需要在启动时读一次。设置按模块分文件保存在 `%LocalAppData%\nekodrop\module-settings\` 下；`secret` 类型显示为密码框，用 Windows 当前用户加密（DPAPI）保存，模块在 `config` 里拿到的是明文。
 
+获得 `ui-bar` 或 `ui-menu` 权限的 API 3 模块还会在 `config` 顶层收到 `locale`（如 `en`、`zh`、`zh-Hant`）。自动模式会解析为实际界面语言。用户切换语言时，模块会收到 `{"do":"locale","locale":"en"}`，此时请刷新界面。旧版宿主可能不提供此字段。
+
 ### 5. 和 nekodrop 通信
 
 启动参数：`--address`（本机局域网 IPv4）`--name`（设备名）`--folder`（保存位置）`--prefix`（子网前缀）`--data`（模块自己的数据文件夹）。
@@ -202,6 +204,8 @@ See the example in the Chinese section above or in [PLUGINS.md](PLUGINS.md#plugi
 ### 4. Settings
 
 Declare options and nekodrop draws them and keeps the values: `switch`, `text`, `number`, `choice`, `folder`, `secret`. The **first line** your module reads is `{"do": "config", "values": {…}}`. A change restarts the module, so read it once at start. Values are kept in one file per module under `%LocalAppData%\nekodrop\module-settings\`; a `secret` shows as a password box and is stored encrypted for the Windows user (DPAPI), and the module gets it in plain text in `config`.
+
+API 3 modules with `ui-bar` or `ui-menu` permission also receive a top-level `locale` in `config` (e.g. `en`, `zh`, `zh-Hant`). Automatic mode resolves to the actual UI language. Refresh your UI on `{"do":"locale","locale":"en"}` when the user changes language. Older hosts may omit the field.
 
 ### 5. Talking to nekodrop
 

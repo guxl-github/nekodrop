@@ -49,7 +49,8 @@ nekodrop drives the card itself and runs two "virtual interfaces" on it: one for
 | WPA2/WPA3-Enterprise (802.1X) | Connect in Windows first. Uses a trusted Windows profile with server name and root CA. EAP-TLS, PEAP-MSCHAPv2 and TTLS use Windows EAPHost without prompting. User password methods require Windows logon credentials enabled in the profile. The 192-bit suite requires EAP-TLS. |
 | GCMP-128 / GCMP-256 | Intel IWM/IWX and MediaTek backends with Concurrent support |
 | WAPI | Choose WAPI-PSK in the Wi-Fi view. WAPI-CERT requires an administrator-provisioned [machine profile](https://github.com/zheznanohana/nekodrop/blob/main/docs/WAPI.zh-CN.md) for each access point. |
-| Static WEP (40/104), WPA or WPA2 with TKIP | Inherited from an existing Windows connection only. TKIP requires Intel IWX firmware support. Prefer WPA2-AES or WPA3 when configuring a router. |
+| WPA2-PSK with CCMP unicast and a TKIP group key | Supported on compatible hardware for an explicit manual join only. Ordinary saved-network auto-connect does not add this policy. |
+| Static WEP (40/104), WPA or WPA2 with TKIP unicast | Inherited from an existing Windows connection only. TKIP requires Intel IWX firmware support. Prefer WPA2-AES or WPA3 when configuring a router. |
 | Networks with web sign-in (campus, hotel, airport) | Click **Open sign-in page** in the **Wi-Fi** view |
 
 ### Why some cards join only 5 GHz

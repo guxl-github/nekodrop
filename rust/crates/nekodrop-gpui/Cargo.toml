@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+nekodrop-api = { path = "../nekodrop-api" }
 nekodrop-mcp = { path = "../nekodrop-mcp" }
 raw-window-handle = "0.6"
 gpui = { version = "=0.3.0", default-features = false }
@@ -36,6 +37,7 @@ tempfile.workspace = true
 tauri-winres = "0.3.7"
 
 [dev-dependencies]
+nekodrop-sdk = { path = "../nekodrop-sdk" }
 nekodrop-localsend = {path="../nekodrop-localsend"}
 
 [target.'cfg(windows)'.dependencies.windows]

@@ -308,6 +308,7 @@ private:
   unsigned _bip_id = 0;
   bool _igtk_valid = false, _igtk_in_fw_valid = false;
   bool _he_asked = false; /* the last association request carried HE Capabilities */
+  bool _he_active = false; /* the AP agreed to HE in its Association Response */
 
   /* WPA2 */
   uint8_t _pmk[48] = {};

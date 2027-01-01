@@ -23,6 +23,41 @@ pub async fn run() -> io::Result<()> {
     let a = Identity::generate()?;
     let b = Identity::generate()?;
     let local = Ipv4Addr::LOCALHOST;
+    // #885: an EOF before the offer used to surface as just "early eof",
+    // without the failed stage in either the transfer result or the sender log.
+    for (opened, stage) in [(false, "session opening"), (true, "device capabilities")] {
+        let listener = TcpListener::bind((local, 0)).await?;
+        let tx = send::Job {
+            me: &a,
+            name: "Sender",
+            local,
+            to: SocketAddrV4::new(local, listener.local_addr()?.port()),
+            files: &items,
+        };
+        let peer = async {
+            use crate::wire::{read_frame, write, Header};
+            let (mut stream, _) = listener.accept().await?;
+            let wait = Duration::from_secs(5);
+            let hello = read_frame(&mut stream, wait).await?;
+            assert_eq!(hello.header.module, 8);
+            if opened {
+                let mut reply = Header::new(8, 0);
+                reply.flags = 1;
+                write(&mut stream, &reply.pack(b"{\"CODE\":4}\0")).await?;
+                assert_eq!(read_frame(&mut stream, wait).await?.header.module, 9);
+            }
+            tokio::io::AsyncWriteExt::shutdown(&mut stream).await
+        };
+        let (sent, closed) = timeout(Duration::from_secs(15), async {
+            tokio::join!(send::send(&tx, pending(), |_| panic!("unexpected progress")), peer)
+        })
+        .await
+        .map_err(|_| io::Error::other("Huawei pre-offer test timed out"))?;
+        closed?;
+        let error = sent.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(error.to_string().starts_with(&format!("{stage}: ")));
+    }
     for accept in [false, true] {
         let listener = TcpListener::bind((local, 0)).await?;
         let to = SocketAddrV4::new(local, listener.local_addr()?.port());

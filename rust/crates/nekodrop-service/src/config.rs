@@ -348,36 +348,40 @@ mod tests {
 
     #[test]
     fn newly_supported_board_requires_a_persisted_explicit_mode_choice() {
-        let id = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST";
-        let dir = test_dir("concurrent-opt-in");
-        let path = dir.path().join("service.json");
-        let mut cfg = ServiceConfig::load(&path);
-        assert!(cfg.apply_card_mode_default(id));
-        assert_eq!(cfg.mode, NetMode::OnDemand);
-        assert!(cfg.concurrent_opt_in_cards.is_empty());
-        fs::write(&path, r#"{"mode":"Concurrent","keepWindowsMac":false,"idleSeconds":47}"#).unwrap();
-        cfg = ServiceConfig::load(&path);
-        assert!(cfg.apply_card_mode_default(id));
-        assert_eq!(cfg.mode, NetMode::OnDemand);
-        assert!(!cfg.keep_windows_mac);
-        assert_eq!(cfg.idle_seconds, 47);
-        assert!(cfg.record_mode_choice(id, NetMode::Concurrent));
-        cfg.mode = NetMode::Concurrent;
-        cfg.save(&path).unwrap();
-        let mut enabled = ServiceConfig::load(&path);
-        assert!(!enabled.apply_card_mode_default(id));
-        assert_eq!(enabled.mode, NetMode::Concurrent);
-        assert!(enabled.concurrent_allowed(&id.to_ascii_lowercase()));
-        assert!(enabled.record_mode_choice(id, NetMode::OnDemand));
-        enabled.mode = NetMode::OnDemand;
-        enabled.save(&path).unwrap();
-        let mut disabled = ServiceConfig::load(&path);
-        assert_eq!(disabled.mode, NetMode::OnDemand);
-        assert!(disabled.concurrent_opt_in_cards.is_empty());
-        // An inherited/default Concurrent preference still is not a later opt-in.
-        disabled.mode = NetMode::Concurrent;
-        assert!(disabled.apply_card_mode_default(id));
-        assert_eq!(disabled.mode, NetMode::OnDemand);
+        for id in [
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00\TEST",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\TEST",
+        ] {
+            let dir = test_dir("concurrent-opt-in");
+            let path = dir.path().join("service.json");
+            let mut cfg = ServiceConfig::load(&path);
+            assert!(cfg.apply_card_mode_default(id), "{id}");
+            assert_eq!(cfg.mode, NetMode::OnDemand, "{id}");
+            assert!(cfg.concurrent_opt_in_cards.is_empty(), "{id}");
+            fs::write(&path, r#"{"mode":"Concurrent","keepWindowsMac":false,"idleSeconds":47}"#).unwrap();
+            cfg = ServiceConfig::load(&path);
+            assert!(cfg.apply_card_mode_default(id), "{id}");
+            assert_eq!(cfg.mode, NetMode::OnDemand, "{id}");
+            assert!(!cfg.keep_windows_mac, "{id}");
+            assert_eq!(cfg.idle_seconds, 47, "{id}");
+            assert!(cfg.record_mode_choice(id, NetMode::Concurrent), "{id}");
+            cfg.mode = NetMode::Concurrent;
+            cfg.save(&path).unwrap();
+            let mut enabled = ServiceConfig::load(&path);
+            assert!(!enabled.apply_card_mode_default(id), "{id}");
+            assert_eq!(enabled.mode, NetMode::Concurrent, "{id}");
+            assert!(enabled.concurrent_allowed(&id.to_ascii_lowercase()), "{id}");
+            assert!(enabled.record_mode_choice(id, NetMode::OnDemand), "{id}");
+            enabled.mode = NetMode::OnDemand;
+            enabled.save(&path).unwrap();
+            let mut disabled = ServiceConfig::load(&path);
+            assert_eq!(disabled.mode, NetMode::OnDemand, "{id}");
+            assert!(disabled.concurrent_opt_in_cards.is_empty(), "{id}");
+            // An inherited/default Concurrent preference still is not a later opt-in.
+            disabled.mode = NetMode::Concurrent;
+            assert!(disabled.apply_card_mode_default(id), "{id}");
+            assert_eq!(disabled.mode, NetMode::OnDemand, "{id}");
+        }
     }
 
     #[test]
@@ -386,17 +390,27 @@ mod tests {
             r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_01",
             r"PCI\VEN_14C3&DEV_7961&SUBSYS_46821A3B&REV_00",
             r"PCI\VEN_14C3&DEV_0608&SUBSYS_46801A3B&REV_00",
-            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_000", r"PCI\VEN_14C3&DEV_7961"] {
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_000", r"PCI\VEN_14C3&DEV_7961",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC&REV_01",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E717AA&REV_01",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA0&REV_01",
+            r"PCI\VEN_17CB&DEV_1107"] {
             let mut cfg = ServiceConfig::default();
-            assert!(!cfg.apply_card_mode_default(id));
-            assert!(!cfg.record_mode_choice(id, NetMode::Concurrent));
-            assert_eq!(cfg.mode, NetMode::Concurrent);
-            assert!(cfg.concurrent_opt_in_cards.is_empty());
+            assert!(!cfg.apply_card_mode_default(id), "{id}");
+            assert!(!cfg.record_mode_choice(id, NetMode::Concurrent), "{id}");
+            assert_eq!(cfg.mode, NetMode::Concurrent, "{id}");
+            assert!(cfg.concurrent_opt_in_cards.is_empty(), "{id}");
         }
-        for mode in [NetMode::OnDemand, NetMode::Dedicated, NetMode::Off] {
-            let mut cfg = ServiceConfig { mode, ..Default::default() };
-            assert!(!cfg.apply_card_mode_default(r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00"));
-            assert_eq!(cfg.mode, mode);
+        for id in [
+            r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00",
+            r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA",
+        ] {
+            for mode in [NetMode::OnDemand, NetMode::Dedicated, NetMode::Off] {
+                let mut cfg = ServiceConfig { mode, ..Default::default() };
+                assert!(!cfg.apply_card_mode_default(id), "{id} {mode:?}");
+                assert_eq!(cfg.mode, mode, "{id} {mode:?}");
+            }
         }
     }
 

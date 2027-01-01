@@ -65,6 +65,12 @@ impl WindowsWpa {
     }
 }
 
+/// A manually selected WPA2-PSK network still needs the CCMP-pairwise policy
+/// that permits a TKIP broadcast group key on a WPA/WPA2 mixed access point.
+pub fn manual_windows_wpa(security: &str) -> Option<WindowsWpa> {
+    (security == "wpa2-psk").then_some(WindowsWpa::RsnCcmp)
+}
+
 // Do not serialize or remember this as a general-purpose saved password.
 #[derive(Clone)]
 pub struct StaticWep {
@@ -390,6 +396,18 @@ fn wlan_retry_only_when_a_matching_profile_is_available() {
     assert!(!retry_profile(&n, "WPA3"));
     n.security = "open".into();
     assert!(!retry_profile(&n, "OWE"));
+}
+
+#[test]
+fn manual_wpa2_psk_preserves_the_windows_mixed_group_policy() {
+    assert!(manual_windows_wpa("wpa2-psk").is_some_and(|p| p.matches(
+        r#"<WLANProfile><SSID><name>Fixture</name></SSID><authEncryption>
+           <authentication>WPA2PSK</authentication><encryption>AES</encryption>
+           <useOneX>false</useOneX></authEncryption></WLANProfile>"#,
+        "Fixture",
+    )));
+    assert!(manual_windows_wpa("wpa3-sae").is_none());
+    assert!(manual_windows_wpa("wpa2/3-psk").is_none());
 }
 
 /// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.

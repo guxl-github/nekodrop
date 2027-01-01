@@ -413,12 +413,15 @@ impl Supervisor {
             // A concurrent BE200 or BE201 listener cannot change its MAC without a firmware restart.
             // A card whose radio daemon keeps the advertised MAC (for example RTL8851BU)
             // declares the trait instead; speculative host rotation only churns discovery.
-            // A WCN7850 radio in dedicated mode skips periodic MAC rotation so long-running sessions
-            // do not tear down and recreate the STA+TDLS VDEV and active peers.
+            // A WCN7850 radio in dedicated or concurrent station mode skips periodic MAC rotation
+            // so long-running sessions do not tear down and recreate the STA+TDLS VDEV and peers.
             let no_rotation = s.traits().disable_awdl_black_hole_rotation
                 || s.rt.card.as_ref().is_some_and(|c| {
                     use crate::card_catalog::{is_be200, is_be201, ChipKind};
-                    (s.rt.station && (is_be200(&c.profile) || is_be201(&c.profile)))
+                    (s.rt.station
+                        && (is_be200(&c.profile)
+                            || is_be201(&c.profile)
+                            || c.profile.chip == ChipKind::QcaWcn7850))
                         || (s.effective_mode() == NetMode::Dedicated
                             && c.profile.chip == ChipKind::QcaWcn7850)
                 });

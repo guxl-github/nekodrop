@@ -193,7 +193,7 @@ Utilise la carte Wi-Fi PCIe / CNVi intégrée de votre PC portable ou fixe — a
 | **Intel** | `iwmradio` | AC 8265 · 8000 family<br><sub>8086:24FD</sub> | À la demande 🧪 | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>Expérimental : le démarrage, le transfert bidirectionnel et la restitution de la carte n'ont pas été vérifiés sur un 8265 réel.</sub> |
 | **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0F7105B</sub> | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#670](https://github.com/zheznanohana/nekodrop/issues/670)</sub> |
 | **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · 80001EAC</sub> | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>[#743](https://github.com/zheznanohana/nekodrop/issues/743)</sub> |
-| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0E617AA</sub> | À la demande | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
+| **Qualcomm** | `qcaradio` | WCN7850 · FastConnect 7800<br><sub>17CB:1107 · E0E617AA</sub> | Simultané / À la demande 🧪 | <img src="../badges/tier-silver.png" alt="Silver" height="24"> |
 
 **[Compatibilité et tests ↗](https://nekodrop.studiozhe.com/cards/?lang=fr)** · Compatibles / En cours / Non pris en charge · 2026-12-26
 <!-- cards:end -->

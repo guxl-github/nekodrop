@@ -87,6 +87,16 @@ const FIELDS: &[&str] = &[
     "tap_writes",
     "tap_drops",
     "tap_failed",
+    "tap_queue_max",
+    "tap_write_avg_us",
+    "tap_write_max_us",
+    "ap_retries",
+    "ap_rts_failed",
+    "sta_ring_full",
+    "sta_ring_queued",
+    "sta_pause_drops",
+    "sta_tx_wait_queued",
+    "sta_tx_wait_dropped",
 ];
 
 struct Point {
@@ -292,7 +302,9 @@ fn parse(at: u64, line: &str) -> Option<Point> {
         return (!p.fields.is_empty()).then_some(p);
     }
     if let Some(sta) = s.strip_prefix("wifi: ") {
-        let (counts, ap) = sta.split_once("; frames to the ap ")?;
+        let (counts, stats) = sta.split_once("; frames to the ap ")?;
+        // Keep TX wait drops and TAP write failures out of the AP counters.
+        let (ap, tap_stats) = stats.split_once("; tap writes ").unwrap_or((stats, ""));
         let mut p = Point::new(at, "sta");
         p.put("packets_in", Some(before(counts, " packets in")?));
         p.put("packets_out", before(counts, " out"));
@@ -311,10 +323,29 @@ fn parse(at: u64, line: &str) -> Option<Point> {
         p.put("bad_mic", before(ap, " bad mic"));
         p.put("without_key", before(ap, " without key"));
         p.put("replayed", before(ap, " replayed"));
-        if let Some((_, tap)) = ap.split_once("; tap writes ") {
+        // Intel logs several independent sections with repeated labels such
+        // as "max" and "queued". Never borrow a value from a later section.
+        let mut sections = tap_stats.split("; ");
+        if let Some(tap) = sections.next() {
             p.put("tap_writes", number(tap.split(',').next()?));
+            p.put("tap_queue_max", after(tap, "queue max "));
             p.put("tap_drops", after(tap, "drops "));
             p.put("tap_failed", after(tap, "failed "));
+            p.put("tap_write_avg_us", after(tap, "write avg "));
+            p.put("tap_write_max_us", after(tap, " us, max "));
+        }
+        for section in sections {
+            if section.starts_with("air ") {
+                p.put("ap_retries", after(section, "retries "));
+                p.put("ap_rts_failed", after(section, "rts fails "));
+            } else if section.starts_with("ring full ") {
+                p.put("sta_ring_full", after(section, "ring full "));
+                p.put("sta_ring_queued", after(section, "queued "));
+                p.put("sta_pause_drops", after(section, "paused drops "));
+            } else if let Some(wait) = section.strip_prefix("tx wait ") {
+                p.put("sta_tx_wait_queued", before(wait, " queued"));
+                p.put("sta_tx_wait_dropped", before(wait, " dropped"));
+            }
         }
         return Some(p);
     }
@@ -648,6 +679,35 @@ mod tests {
         assert_eq!(r["tap_failed"], 1);
         assert!(parse(1, "radio: rx: secret frames, 1 awdl").is_none());
         assert!(parse(1, "radio: test-rx: 440 frames").is_none());
+    }
+
+    #[test]
+    fn station_latency_counters_stay_in_their_own_sections() {
+        let mut evidence = Evidence::default();
+        evidence.service(10, concat!(
+            "radio: wifi: connected, 8 packets in, 9 out; frames to the AP 9 submitted, ",
+            "8 acknowledged, 1 not (txBA off); from the AP 8 data frames; ",
+            "TAP writes 7, queue max 2, drops 0, failed 1, write avg 12 us, max 64 us; ",
+            "air 500 us, retries 3, RTS fails 4; ring full 5, queued 6, paused drops 7; ",
+            "TAP reads 8, inbox high 9; loop 123 rounds, avg 11 us, max 999 us; ",
+            "TX wait 10 queued, 11 dropped; last rate private"
+        ));
+        evidence.service(20, "radio: wifi: connected, 2 packets in, 3 out; frames to the AP 4 submitted; TAP writes 3, queue max private; loop 4 rounds, avg 8 us, max 9 us");
+        let rows = report_rows(&evidence.snapshot(30));
+        assert_eq!(rows.len(), 2);
+        let r = &rows[0];
+        for (field, value) in [
+            ("tap_queue_max", 2), ("tap_write_avg_us", 12), ("tap_write_max_us", 64),
+            ("ap_retries", 3), ("ap_rts_failed", 4), ("sta_ring_full", 5),
+            ("sta_ring_queued", 6), ("sta_pause_drops", 7), ("sta_tx_wait_queued", 10),
+            ("sta_tx_wait_dropped", 11), ("ap_failed", 1), ("tap_drops", 0),
+        ] {
+            assert_eq!(r[field], value, "{field}");
+        }
+        assert!(r.get("ap_dropped").is_none());
+        assert!(rows[1].get("tap_queue_max").is_none());
+        assert!(rows[1].get("tap_write_max_us").is_none());
+        assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
     }
 
     #[test]

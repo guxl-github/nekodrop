@@ -1420,6 +1420,7 @@ impl Supervisor {
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {
                 let request = json!({
+                    "manualSelection":true,
                     "ssid":ssid, "password":cmd["password"], "auto":cmd["auto"],
                     "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool(),
                     "wapiCert":cmd["wapiCert"].as_bool(),

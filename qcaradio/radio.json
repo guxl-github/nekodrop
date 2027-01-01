@@ -6,9 +6,12 @@
   "author": "nekodrop",
   "exe": "nekodrop-radio-qca.exe",
   "stop": "quit-check-exit",
-  "grammar": "realtek",
+  "grammar": "mediatek",
   "capabilities": {
-    "concurrentWifi": false,
+    "concurrentWifi": true,
+    "stationOn24GHz": true,
+    "dataPlaneAccel": true,
+    "stationWifi6": true,
     "highThroughput": false,
     "structuredEvents": false
   },

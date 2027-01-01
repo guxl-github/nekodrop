@@ -17,6 +17,11 @@ pub struct General {
     pub radius: Option<Option<u8>>,
     pub dragging_radius: Option<f32>,
     pub ui_font: Option<String>,
+    pub font_search: Option<Entity<input::Edit>>,
+    pub font_scroll: UniformListScrollHandle,
+    pub scanning_fonts: bool,
+    font_query: String,
+    pub font_rows: std::rc::Rc<Vec<(String, String)>>,
 }
 
 fn combo(key: &str, m: Modifiers) -> Option<String> {
@@ -102,7 +107,7 @@ impl Ui {
         )
     }
     fn update_radius(&mut self, x: f32, origin: f32, cx: &mut Context<Self>) {
-        let value = ((x - origin) / 8.).round().clamp(0., 20.) as u8;
+        let value = (logical_x(x - origin, 160.) / 8.).round().clamp(0., 20.) as u8;
         self.prefs.general.radius = Some(Some(value));
         cx.notify();
     }
@@ -162,6 +167,7 @@ impl Ui {
                 .child(self.field(32., 44. + h, 488., 32., pages::field_hint("set.name"), cx)),
         );
         root = name.place(root, &mut top);
+        root = self.connection_card(cx).place(root, &mut top);
 
         let mut files = Group::new();
         let change = L::t("main.change");
@@ -239,7 +245,55 @@ impl Ui {
                 if self.language_open == Some(2) { TINT } else { skin::DIALOG })
                 .child(txt(12., 16., 226., fonts::label(saved), 12., INK))
                 .child(icon(248., 16., "\u{e70d}", 9., SUB)),
-            94518, cx, |s, _, _| s.language_open = Some(2),
+            94518, cx, |s, win, cx| {
+                let search = input::Edit::named(cx, String::new(), false, L::t("set.searchFonts"));
+                search.update(cx, |e, cx| {
+                    e.hint = Some(pages::field_hint("set.searchFonts"));
+                    e.search_header = true;
+                    if let Some(focus) = &e.focus { win.focus(focus, cx); }
+                    e.limit = Some(128);
+                });
+                cx.observe(&search, |s, field, cx| {
+                    let prefs = &mut s.prefs.general;
+                    if prefs.font_search.as_ref() != Some(&field) || prefs.scanning_fonts { return; }
+                    // Focus and caret changes also notify. Keep the user's
+                    // scroll position unless the filter actually changed.
+                    let query = field.read(cx).text.trim().to_lowercase();
+                    if prefs.font_query == query { return; }
+                    prefs.font_rows = std::rc::Rc::new(fonts::choices(&query));
+                    prefs.font_query = query;
+                    prefs.font_scroll.0.borrow().base_handle.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                }).detach();
+                let prefs = &mut s.prefs.general;
+                prefs.font_scroll = UniformListScrollHandle::default();
+                prefs.font_search = Some(search.clone());
+                prefs.font_rows = Default::default();
+                prefs.scanning_fonts = true;
+                s.language_open = Some(2);
+                let scan = cx.background_executor().spawn(async { fonts::scan() });
+                cx.spawn(async move |weak, cx| {
+                    let catalog = scan.await;
+                    let _ = weak.update(cx, |s, cx| {
+                        let prefs = &mut s.prefs.general;
+                        if s.language_open != Some(2) || prefs.font_search.as_ref() != Some(&search) {
+                            return;
+                        }
+                        fonts::refresh(catalog);
+                        prefs.scanning_fonts = false;
+                        if fonts::activate(&s.state.ui_font) { cx.refresh_windows(); }
+                        let current = prefs.ui_font.as_ref().unwrap_or(&s.state.ui_font);
+                        prefs.font_query = search.read(cx).text.trim().to_lowercase();
+                        prefs.font_rows = std::rc::Rc::new(fonts::choices(&prefs.font_query));
+                        if prefs.font_query.is_empty()
+                            && let Some(i) = prefs.font_rows.iter().position(|(name,_)| name == current)
+                        {
+                            prefs.font_scroll.scroll_to_item(i, ScrollStrategy::Center);
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+            },
         ));
         if !self.state.themes.is_empty() {
             let (control, h) = self.theme_controls(cx);

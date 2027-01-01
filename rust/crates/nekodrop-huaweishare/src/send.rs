@@ -69,13 +69,18 @@ pub async fn send(
     mut report: impl FnMut(u64),
 ) -> io::Result<Sent> {
     tokio::pin!(stop);
-    let mut stream = job.dial(job.to.port()).await?;
+    let mut stream = job
+        .dial(job.to.port())
+        .await
+        .map_err(|e| send_error("control connection", e))?;
     let session = tokio::select! {
         session = handshake::connect(&mut stream, job.me) => session?,
         _ = &mut stop => return Ok(Sent::Cancelled),
     };
     let offer = session.app(&handshake::offer(job.files, job.name), 5);
-    write(&mut stream, &offer).await?;
+    write(&mut stream, &offer)
+        .await
+        .map_err(|e| send_error("sending offer", e))?;
     let mut progress = Progress {
         accepted: false,
         step: "offer sent",
@@ -85,9 +90,7 @@ pub async fn send(
         result = exchange(job, &mut stream, &session, &mut progress) => result,
         _ = &mut stop => Ok(Sent::Cancelled),
     };
-    if let Err(e) = &result {
-        eprintln!("Huawei Share send stopped at: {} ({e})", progress.step);
-    }
+    let result = result.map_err(|e| send_error(progress.step, e));
     if matches!(result, Ok(Sent::Delivered)) {
         // Lets the last DFile frame and the phone's own words drain.
         tokio::spawn(async move {

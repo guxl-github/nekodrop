@@ -343,15 +343,7 @@ fn preference(key: &str, value: Option<&Value>) -> Result<Value> {
     }
     Ok(json!({(key):v}))
 }
-fn local_path(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() > 3
-        && b[0].is_ascii_alphabetic()
-        && b[1] == b':'
-        && matches!(b[2], b'/' | b'\\')
-        && !s[2..].contains(':')
-        && !s.chars().any(char::is_control)
-}
+use nekodrop_api::local_path;
 fn send(name: &str, a: &Value, s: &Snapshot, check: Check, draft: &mut Draft) -> Result<Plan> {
     let peer = s
         .devices
@@ -416,8 +408,7 @@ fn send(name: &str, a: &Value, s: &Snapshot, check: Check, draft: &mut Draft) ->
     }
     Ok(Run(Action::Transfer(
         "send_to_devices",
-        json!({"deviceIds":[peer["id"]],"files":files,
-        "linkGuard":{"generation":peer["generation"],"protocol":peer["protocol"],"revision":s.links.revision}}),
+        nekodrop_api::Target::capture(peer, s.links.revision).ok_or(STALE)?.send(&files),
     )))
 }
 

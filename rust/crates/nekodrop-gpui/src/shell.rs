@@ -322,10 +322,9 @@ async fn drive(
  E::DragFloatCancelDevice(id)=>l.send(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id}))),
  E::DragFloatSend{items,target_ids}=>{
  if target_ids.is_empty() {
-     // Without a chosen device a drop goes on in the same send window as the
-     // Explorer menu. A pinned panel keeps collecting files in place.
-     if items.is_empty() || !settings.drag_float_pinned { open=Some(Send) }
-     if !items.is_empty() { ui.stage_files(items) }
+     // Keep dropped files on the native card. Only the explicit open
+     // command (empty payload) switches to the full send window.
+     if items.is_empty() { open=Some(Send) } else { ui.stage_files(items) }
  }
  else if linked::is_group_drop(&ui.state.links,&ui.state.raw_peers,&target_ids){
      ui.float_links(&target_ids,items);

@@ -368,6 +368,7 @@ void WifiStation::reset_join_state() {
   _reauth_until = 0;
   _eap_starts = 0;
   _next_logon_check = 0;
+  _he_active = false;
   clear_link_keys(!_cfg.eap_config.empty());
   _ap_heard_us = _silence_probe_us = 0;
   _action_logged = 0;
@@ -753,7 +754,15 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
       _ap_vht_cap = static_cast<uint32_t>(le16(v)) | static_cast<uint32_t>(le16(v + 2)) << 16;
       _ap_vht_mcs = le16(v + 4);
     } else if (id == 192 && n >= 1) {
-      if (v[0] >= 1) _ap_width = 80;
+      if (v[0] == 2) {
+        _ap_width = 160;
+      } else if (v[0] >= 1) {
+        _ap_width = 80;
+        if (v[0] == 1 && n >= 3 && v[2] != 0) {
+          const int diff = static_cast<int>(v[2]) - static_cast<int>(v[1]);
+          if (diff == 8 || diff == -8) _ap_width = 160;
+        }
+      }
     } else if (id == 255 && n >= 1) {
       if (v[0] == sta_he::kExtHeCap) sta_he::parse_cap(v + 1, n - 1u, _ap_he);
       else if (v[0] == sta_he::kExtHeOp) sta_he::parse_op(v + 1, n - 1u, _ap_he);
@@ -770,6 +779,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
 void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
   if (len < 36) return;
   parse(f, len);
+  if (!_dev.sta_160mhz_capable() && _ap_width > 80) _ap_width = 80;
   if (_cfg.require_wapi || _cfg.wep || sta_wpa::tkip(_cfg.legacy)) {
     _ap_ht = _ap_vht = _ap_wmm = _ap_2ss = false;
     _ap_width = 20;
@@ -1001,18 +1011,27 @@ void WifiStation::send_assoc() {
   }
   if (_ap_vht && _cfg.channel > 14) {
     /* VHT capabilities: short GI 80, 1 RX STBC stream, 1 MiB A-MPDU;
-     * MCS 0-9 on two streams. Bits 2-3 = 0b00 already advertises 80 MHz in
-     * IEEE 802.11ac (0b01 would advertise 160 MHz, which this PHY does not). */
-    const uint8_t vht[14] = {191, 12, 0x20, 0x01, 0x80, 0x03, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0};
+     * MCS 0-9 on two streams. Advertise 160 MHz (bits 2-3 = 0b01 + SGI 160 bit 6)
+     * only when the backend, config, and AP all support 160 MHz. */
+    const bool ask_vht160 = _dev.sta_160mhz_capable() && _ap_width >= 160 && _cfg.max_width >= 160;
+    const uint8_t vht_b0 = ask_vht160 ? 0x64 : 0x20;
+    const uint8_t vht[14] = {191, 12, vht_b0, 0x01, 0x80, 0x03, 0xfa, 0xff, 0, 0, 0xfa, 0xff, 0, 0};
     f.insert(f.end(), vht, vht + sizeof(vht));
   }
   /* Experimental Wi-Fi 6: HE Capabilities only toward an HE AP that also
    * runs HT and WMM (an HE STA is a QoS HT STA), and only on an HE card. */
   _he_asked = _cfg.he && _ap_he.usable() && _ap_ht && _ap_wmm && _dev.sta_he_capable();
   if (_he_asked) {
-    uint8_t he[sta_he::kOurCapElementSize];
-    const size_t n = sta_he::our_cap_element(he, true);
-    f.insert(f.end(), he, he + n);
+    if (_dev.sta_160mhz_capable() && _ap_width >= 160 && _cfg.max_width >= 160 &&
+        (_ap_he.phy[0] & sta_he::kPhy0Width160In5) != 0) {
+      uint8_t he160[sta_he::kOurCapElement160Size];
+      const size_t n = sta_he::our_cap_element_160(he160, true);
+      f.insert(f.end(), he160, he160 + n);
+    } else {
+      uint8_t he[sta_he::kOurCapElementSize];
+      const size_t n = sta_he::our_cap_element(he, true);
+      f.insert(f.end(), he, he + n);
+    }
   }
   if (_sae_h2e) f.insert(f.end(), {244, 1, 0x20}); /* RSNXE */
   if (_ap_wmm) {
@@ -1207,6 +1226,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
       _log(p.he ? "station: Wi-Fi 6 (HE) agreed, BSS color " + std::to_string(resp.bss_color())
                 : std::string("station: the access point answered without HE, staying on Wi-Fi 5"));
     }
+    _he_active = p.he;
     _dev.sta_join_update(p);
     if (!_dev.sta_associated(aid, _dtim)) return fail("the firmware refused the association");
     _dev.sta_rate_control();
@@ -1299,10 +1319,12 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
   } else if (sub == 0xd0 && f.len >= 33) {
     /* Block Ack request from the AP: firmware session + answer. */
     awdl::AddbaRequest r;
-    if (!awdl::parse_addba_request(f.data, f.len, _addr.data(), &r)) return;
+    const uint16_t max_win = _he_active ? _dev.sta_rx_ba_max_window() : awdl::kBaWindowMax;
+    if (!awdl::parse_addba_request(f.data, f.len, _addr.data(), &r, max_win)) return;
     _ap_ba_requests++;
     std::vector<uint8_t> a(awdl::kAddbaResponseLength);
-    awdl::build_addba_response(a.data(), r, _addr.data(), ++_mgmt_seq);
+    const bool allow_amsdu = _dev.sta_rx_amsdu_capable();
+    awdl::build_addba_response(a.data(), r, _addr.data(), ++_mgmt_seq, allow_amsdu);
     const unsigned tid = r.tid & 7;
     const bool same = ((_ba_token_valid >> tid) & 1) && _ba_token[tid] == r.token && _ba_ssn[tid] == r.ssn &&
                       _ba_window[tid] == r.window;
@@ -1311,7 +1333,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
        * touching the firmware's session (round 2 #12). */
       if (!same) {
         _log("station: Block Ack on TID " + std::to_string(r.tid) + " from sequence " + std::to_string(r.ssn) +
-             ", window " + std::to_string(r.window));
+             ", window " + std::to_string(r.window) + ((allow_amsdu && r.amsdu) ? ", amsdu 1" : ""));
       }
       _ba_token[tid] = r.token;
       _ba_ssn[tid] = r.ssn;

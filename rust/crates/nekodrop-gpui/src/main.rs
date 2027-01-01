@@ -11,7 +11,9 @@ mod about;
 mod accessibility;
 mod identity;
 mod general;
+mod connection_card;
 mod forms;
+mod star;
 mod thai;
 mod targets;
 mod linked;
@@ -45,8 +47,30 @@ const TEAL: u32 = 0x0f766e;
 const TINT: u32 = 0xe3eeee;
 const GREEN: u32 = 0x008000;
 const RED: u32 = 0xc42b1c;
+// All absolute UI coordinates are distances from the leading edge. Keep
+// native pixels, bitmap contents and the text itself in their original order.
+fn rtl() -> bool { L::code() == "ar" }
+fn from_start(view: Div, x: f32) -> Div {
+    if rtl() { view.right(px(x)) } else { view.left(px(x)) }
+}
+fn logical_x(physical: f32, width: f32) -> f32 {
+    if rtl() { width - physical } else { physical }
+}
+fn has_arabic(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '\u{0600}'..='\u{06ff}'))
+}
+// DirectWrite uses an LTR paragraph by default. Embed each mixed Arabic
+// line only at paint time; filenames, clipboard values and IDs stay unchanged.
+fn display_line(text: SharedString) -> SharedString {
+    if rtl() && has_arabic(&text) {
+        text.split('\n').map(|line| format!("\u{202b}{line}\u{202c}"))
+            .collect::<Vec<_>>().join("\n").into()
+    } else {
+        text
+    }
+}
 fn at(x: f32, y: f32, w: f32, h: f32) -> Div {
-    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+    from_start(div().absolute(), x).top(px(y)).w(px(w)).h(px(h))
 }
 fn panel(x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) -> Div {
     let surface=w>=200. && h>=40. && r>=8. && matches!(c,CARD|PANEL);
@@ -73,7 +97,7 @@ fn label(t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
         gpui::Text::new_inaccessible(t)
     } else {
         let index = LABEL_INDEX.with(|n| { let i=n.get(); n.set(i+1); i });
-        gpui::Text::new(("caption",index).into(), t)
+        gpui::Text::new(("caption",index).into(), display_line(t))
     };
     let sz = sz * parts::text_scale();
     div()
@@ -81,11 +105,13 @@ fn label(t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
         .line_height(px(sz + 5.))
         .text_color(rgb(c))
         .whitespace_nowrap()
+        .when(rtl(), |d| d.text_right())
         .child(text)
 }
 fn txt(x: f32, y: f32, w: f32, t: impl Into<SharedString>, sz: f32, c: u32) -> Div {
     at(x, y - 10., w, 20.)
         .flex()
+        .when(rtl(), |d| d.flex_row_reverse())
         .items_center()
         .overflow_hidden()
         .child(label(t, sz, c).min_w_0().truncate())
@@ -94,6 +120,7 @@ fn center(x: f32, y: f32, w: f32, t: impl Into<SharedString>, sz: f32, c: u32) -
     txt(x - w / 2., y, w, t, sz, c).justify_center()
 }
 fn icon(x: f32, y: f32, t: &'static str, sz: f32, c: u32) -> Div {
+    let t = if rtl() && t == "\u{e72b}" { "\u{e72a}" } else { t };
     // Keep the icon's em box and line box concentric; do not crop larger
     // animated glyphs to a fixed 20px text row.
     if let Some(art) = parts::icon_art(t, x, y, sz, c) {
@@ -249,6 +276,7 @@ struct Ui {
     mode: usize,
     tab: usize,
     banner: bool,
+    star: star::Prompt,
     folder: String,
     name: String,
     records: Vec<Record>,
@@ -257,7 +285,7 @@ struct Ui {
     start: Instant,
     scroll: ScrollHandle,
     glide: motion::Glide,
-    thumb_drag: Option<pages::ThumbDrag>,
+    thumb_drag: Option<(pages::ThumbDrag, ScrollHandle)>,
     peers: ScrollHandle,
     peer_glide: motion::Glide,
     #[cfg(test)]
@@ -322,6 +350,7 @@ impl Ui {
                 0
             },
             tab: if store.is_some() { 5 } else if demo && has("--modules") { 4 } else { 0 },
+            star: star::Prompt::new(demo && has("--star-prompt")),
             banner: has("--snapshot") || (demo && has("--update-banner")),
             folder: String::new(),
             name: String::new(),
@@ -732,6 +761,7 @@ impl Ui {
             Send => self.main_view(root, 440., height, w, cx),
             History | Settings | Wifi => unreachable!(),
         };
+        let content = self.star_prompt(content, width, height, w, cx);
         let content = if self.page == Main {
             let content=self.title_button(content,width,height,w,cx);
             let content=self.appearance_button(content,width,height,cx);
@@ -893,6 +923,14 @@ fn main() {
             }
             cx.update(move |cx| {
                 if !background || ui.live.is_none() || !ui.state.error.is_empty() {
+                    if ui.demo && args.iter().any(|a| a=="--demo-app-links") {
+                        ui.state.app_links.enabled=true;
+                        ui.state.app_links.apps=vec![
+                            (r"C:\Program Files\Example Editor\Editor.exe".into(),Some(true)),
+                            (r"C:\Users\Demo\AppData\Local\Programs\SampleDownloader\Download Manager.exe".into(),None),
+                            (r"D:\Apps\Photo Studio\Photos.exe".into(),Some(false)),
+                        ];
+                    }
                     if ui.demo && args.iter().any(|a| a=="--demo-rail") {
                         for (id, name, icon) in [("phone","通知互联","phone"),("notes","Notes","note")] {
                             let page = serde_json::json!({"schema":"nekopage/1","route":"home","icon":icon,

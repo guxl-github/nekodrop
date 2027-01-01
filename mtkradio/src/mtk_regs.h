@@ -145,6 +145,7 @@ constexpr uint32_t MT_SWDEF_NORMAL_MODE = 0;
 
 /* PCIe MAC */
 constexpr uint32_t MT_PCIE_MAC_BASE = 0x10000;
+constexpr uint32_t MT_PCIE_MAC_CFG_COMMAND = MT_PCIE_MAC_BASE + 0x1004;
 constexpr uint32_t MT_PCIE_MAC_INT_ENABLE = MT_PCIE_MAC_BASE + 0x188;
 constexpr uint32_t MT_PCIE_MAC_PM = MT_PCIE_MAC_BASE + 0x194;
 constexpr uint32_t MT_PCIE_MAC_PM_L0S_DIS = bit(8);

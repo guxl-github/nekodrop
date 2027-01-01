@@ -1,4 +1,8 @@
-# NekoDrop Plugin SDKs
+# NekoDrop SDKs
+
+**Adding “Send with nekodrop” to your own Windows app?** Start with [Connect other apps](integration/README.md) · [与其他应用联动](integration/README.zh-CN.md). No plugin installation or MCP server is needed.
+
+## Plugin SDKs
 
 NekoDrop exposes two stable out-of-process plugin protocols so third-party developers can add sharing transports, desktop integrations, or Wi-Fi adapter radio drivers without modifying the core codebase.
 

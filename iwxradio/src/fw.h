@@ -19,6 +19,16 @@ struct FwCmdVersion {
   uint8_t cmd, group, cmd_ver, notif_ver;
 };
 
+constexpr unsigned kFwApiTkipMicKeys = 29;
+constexpr unsigned kFwApiDeprecateTtak = 41;
+
+/* Legacy IWX firmware can install TKIP keys without host TTAK updates only
+ * when it accepts MIC keys and validates them itself. */
+constexpr bool fw_supports_tkip(const uint8_t api[16]) {
+  return (api[kFwApiTkipMicKeys / 8] & (1u << (kFwApiTkipMicKeys % 8))) != 0 &&
+         (api[kFwApiDeprecateTtak / 8] & (1u << (kFwApiDeprecateTtak % 8))) != 0;
+}
+
 struct Firmware {
   std::vector<uint8_t> raw;
   std::string version;

@@ -16,6 +16,7 @@ mod transfers;
 #[rustfmt::skip]
 #[path="../../nekodrop-desktop/src/desktop/accounts.rs"]
 mod accounts;
+pub(super) mod app_links;
 mod beacon_room;
 mod experiments;
 pub(super) mod race;
@@ -59,6 +60,22 @@ struct Desktop {
     staged: Mutex<Vec<String>>,
 }
 
+fn append_staged(staged: &mut Vec<String>, files: Vec<String>) {
+    for path in files {
+        if !staged.contains(&path) {
+            staged.push(path);
+        }
+    }
+}
+
+#[test]
+fn dragfloat_appends_files_without_replacing_or_duplicating_previous_drops() {
+    let mut staged = Vec::new();
+    append_staged(&mut staged, vec!["a".into()]);
+    append_staged(&mut staged, vec!["b".into(), "a".into()]);
+    assert_eq!(staged, ["a", "b"]);
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub links: nekodrop_core::linked_devices::Book,
@@ -69,6 +86,7 @@ pub struct Snapshot {
     pub apps: crate::apps::Registry,
     pub race: Value,
     pub mcp: mcp::Status,
+    pub app_links: app_links::View,
     pub control_page: (u64, String),
     pub login_request: Option<&'static str>,
     pub bars: Vec<Value>,
@@ -76,6 +94,7 @@ pub struct Snapshot {
     pub tray_groups: Vec<nekodrop_win_shell::contract::ShellPluginMenuGroup>,
     pub plugin_dialog: Option<Value>,
     pub stored: Option<std::time::Instant>,
+    pub transfer_succeeded: bool,
     pub version: u64,
     pub accent: String,
     pub color_mode: String,
@@ -207,6 +226,8 @@ pub enum Action {
     LinkedBatch(Vec<Value>),
     App(usize,u64,String,Value),
     Race(Value),
+    AppLink(Option<String>, bool),
+    ForgetApp(String),
     Mcp(bool, bool),
     LoginRequest(u64, &'static str),
     McpTune(bool),
@@ -1110,6 +1131,8 @@ async fn run(
     });
 
     let mut tr = transfers::Transfers::default();
+    let camera_cache = d.core.paths().settings.with_file_name("cameras-v1.json");
+    tr.cameras = nekodrop_core::cameras::Catalog::load(&camera_cache);
     let mut race = race::Bridge::default();
     let (race_tx,mut race_rx)=mpsc::unbounded_channel();
     let mut identity_dir=nekodrop_core::appleid::AppleIdentity::default_out_dir();
@@ -1213,8 +1236,10 @@ async fn run(
     let mut feedback = mcp::Access::default();
     let mut access = mcp::Access::default();
     access.init(&d,&mut s.mcp);
+    let mut apps = app_links::Server::new(&d, &mut s.app_links);
     let mut mcp_io = tokio::task::JoinSet::<mcp::Pending>::new();
     enum Input {
+        Cameras(nekodrop_core::cameras::Catalog),
         Identity(bool,bool,bool),
         Updated(String, Option<updater::Release>),
         Progress(updater::DownloadProgress),
@@ -1262,6 +1287,17 @@ async fn run(
                          Input::Command(Some(action))
                      } else { continue; }
                  }
+                 Some(call)=apps.next()=>{
+                     dirty=true;
+                     let wake=apps.handle(call,&d,&mut s,&mut tr,race.active());
+                     if wake && !tr.is_looking() {
+                         tr.look(&d.core,true);
+                         radio.look(true);
+                         if !browse.panel {browse.stop_at.get_or_insert(std::time::Instant::now());}
+                         if let Some(link)=d.core.service_link(){link.wake().await;}
+                     }
+                     continue;
+                 }
                  call=access.next()=>{
                     if let Some(call)=call {
                         if let Some(tool)=call.0["name"].as_str().and_then(nekodrop_mcp::controls::find) {
@@ -1281,7 +1317,18 @@ async fn run(
                  Some(msg)=race_rx.recv()=>Input::Command(Some(Action::Race(msg))),
                  Some(event)=identity_rx.recv()=>event,
                  Some(event)=updates.recv()=>event,
-                 _=timer.tick()=>{if !settings.check_updates||updating||pending.is_some(){continue} Input::Command(Some(Action::BackgroundCheck))},
+                 _=timer.tick()=>{
+                     if !settings.check_updates || updating { continue }
+                     let tx = results.clone();
+                     let path = camera_cache.clone();
+                     requests.spawn(async move {
+                         if let Some(names) = nekodrop_core::cameras::Catalog::refresh(&path).await {
+                             let _ = tx.send(Input::Cameras(names));
+                         }
+                     });
+                     if pending.is_some() { continue }
+                     Input::Command(Some(Action::BackgroundCheck))
+                 },
                  ev=events.recv()=>Input::Frame(ev),
                  _=tick.tick()=>Input::Tick,
         Some(sig)=radio.events.recv()=>Input::Radio(sig),
@@ -1290,10 +1337,17 @@ async fn run(
             recent.record(v);
             feedback.observe(v);
             engine_log.record(v);
-            if s.mcp.enabled{access.observe(v);}
+            if s.mcp.enabled {
+                access.observe(v);
+                access.record_test_event(v);
+            }
         }
         let mut heartbeat = false;
         match input {
+            Input::Cameras(names) => {
+                tr.cameras = names;
+                dirty = true;
+            }
             Input::Identity(automatic,changed,pending)=>{
                 identity_dir=nekodrop_core::appleid::AppleIdentity::default_out_dir();
                 let now=std::time::Instant::now();
@@ -1360,6 +1414,14 @@ async fn run(
                     }
                     Action::LoginRequest(id, status)=>{
                         if s.control_page.0 == id { s.login_request = Some(status); }
+                    }
+                    Action::ForgetApp(path)=>{
+                        s.app_links.apps.retain(|(p,_)|p!=&path);
+                        let enabled=s.app_links.enabled;
+                        apps.change(&mut s.app_links,None,enabled);
+                    }
+                    Action::AppLink(path,on)=>{
+                        apps.change(&mut s.app_links,path,on);
                     }
                     Action::Mcp(on,write)=>{
                         access.set_access(&d,&mut s.mcp,on,write);
@@ -1641,12 +1703,7 @@ async fn run(
                         if files.is_empty() {
                             s.error = L::t("clip.nothingToSend")
                         } else {
-                            let mut staged = d.staged.lock().unwrap();
-                            for path in files {
-                                if !staged.contains(&path) {
-                                    staged.push(path)
-                                }
-                            }
+                            append_staged(&mut d.staged.lock().unwrap(), files);
                         }
                     }
                     Action::Feedback(reply) => {
@@ -1873,6 +1930,8 @@ async fn run(
                         if let Err(e) = tr.event(&d.core, &v) {
                             s.error = e
                         }
+                        apps.refresh(&mut tr);
+                        s.transfer_succeeded = tr.transfer_succeeded;
                         if modules.has(Modules::XIAOMI) {
                             crate::xiaomi_share::pairing_ready(&v);
                         }
@@ -1985,7 +2044,9 @@ async fn run(
                     s.download = None;
                     dirty = true;
                 }
-                if browse.should_stop(tr.finished(), std::time::Instant::now()) {
+                apps.refresh(&mut tr);
+                dirty |= apps.check_listener(&mut s.app_links);
+                if !apps.browsing() && browse.should_stop(tr.finished(), std::time::Instant::now()) {
                     tr.look(&d.core, false);
                     radio.look(false);
                     dirty = true;
@@ -2430,6 +2491,7 @@ fn loopback() {
                 wait().await
             }
             assert_eq!(fs::read(folder.join("payload.bin")).unwrap(), bytes);
+            assert!(observer.lock().unwrap().transfer_succeeded);
             println!("GPUI actor: receive + explicit accept + history + 131073 bytes verified");
             let id = observer
                 .lock()
@@ -2450,6 +2512,42 @@ fn loopback() {
                 assert_eq!(state.default_devices.len(),usize::from(pinned));
                 println!("GPUI TLS peer default={pinned}");
             }
+            if std::env::var_os("NEKODROP_SDK_LOOPBACK").is_some(){
+                let exe=std::env::current_exe().unwrap();
+                let owner=exe.display().to_string();
+                let sdk=nekodrop_sdk::Client::from_executable(exe).unwrap();
+                tx.send(Action::Mcp(false,false)).unwrap();
+                tx.send(Action::AppLink(None,true)).unwrap();
+                while !observer.lock().unwrap().app_links.enabled {wait().await;}
+                assert!(!observer.lock().unwrap().mcp.enabled);
+                assert_eq!(sdk.status().await.unwrap()["linked"],false);
+                assert_eq!(sdk.devices().await.unwrap_err(),"not_linked");
+                tx.send(Action::AppLink(Some(owner.clone()),true)).unwrap();
+                while !observer.lock().unwrap().app_links.apps.iter().any(|(p,v)|p==&owner&&*v==Some(true)){wait().await;}
+                let devices=sdk.devices().await.unwrap();
+                let row=devices["devices"].as_array().unwrap().iter().find(|r|r["target"]["id"]==id).unwrap();
+                let target:nekodrop_sdk::Target=serde_json::from_value(row["target"].clone()).unwrap();
+                let sdk_file=root.join("SDK 文件.bin");
+                fs::write(&sdk_file,&bytes).unwrap();
+                let paths=vec![sdk_file.display().to_string()];
+                let mut stale=target.clone();
+                stale.generation.push('!');
+                assert_eq!(sdk.send_files(stale,paths.clone()).await.unwrap_err(),"stale_device");
+                let mut job=sdk.send_files(target,paths).await.unwrap();
+                let job_id=job["id"].as_str().unwrap().to_owned();
+                while job["terminal"]!=true{
+                    job=sdk.watch(&job_id,job["seq"].as_u64().unwrap()).await.unwrap();
+                }
+                assert_eq!(job["state"],"sent");
+                assert_eq!(fs::read(root.join("return/SDK 文件.bin")).unwrap(),bytes);
+                assert_eq!(sdk.transfer(&job_id).await.unwrap(),job);
+                assert_eq!(sdk.cancel(&job_id).await.unwrap_err(),"unknown_job");
+                tx.send(Action::AppLink(Some(owner.clone()),false)).unwrap();
+                while observer.lock().unwrap().app_links.apps.iter().any(|(p,v)|p==&owner&&*v==Some(true)){wait().await;}
+                assert_eq!(sdk.transfer(&job_id).await.unwrap_err(),"not_linked");
+                tx.send(Action::AppLink(None,false)).unwrap();
+                println!("SDK: MCP off, pending, grant, stale guard, 131073 bytes, watch, sent, cancel guard and revocation verified");
+            }
             tx.send(Action::Stage(vec![path.to_string_lossy().into_owned()]))
                 .unwrap();
             tx.send(Action::Transfer(
@@ -2462,7 +2560,7 @@ fn loopback() {
                 .unwrap()
                 .history
                 .iter()
-                .any(|r| r.is_sent() && !r.failed())
+                .any(|r| r.is_sent() && !r.failed() && r.name.contains("payload.bin"))
             {
                 wait().await
             }

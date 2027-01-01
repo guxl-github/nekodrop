@@ -159,7 +159,7 @@ $WifiKinds = @{
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
   'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in Realtek devourer backend: RTL8821CE/RTL8822CE/RTL8852BE/RTL8852CE)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
-  'supported-qca' = @('supported by nekodrop (on-demand AirDrop, built-in Qualcomm WCN7850 backend; boards E0F7105B, 80001EAC and E0E617AA)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Uses the exact BDF of the board (subsystem 105b:e0f7, 1eac:8000 or 17aa:e0e6, experimental; qmi-chip-id=2,qmi-board-id=255), never a generic one.')
+  'supported-qca' = @('supported by nekodrop (on-demand AirDrop, plus opt-in experimental Concurrent Wi-Fi on E0E617AA; built-in Qualcomm WCN7850 backend; boards E0F7105B, 80001EAC and E0E617AA)', 'Runs on demand on E0F7105B and 80001EAC while Windows keeps Wi-Fi, and supports opt-in experimental Concurrent Wi-Fi (2.4 GHz DBS or 5 GHz) beside AirDrop on E0E617AA. Uses the exact BDF of the board (subsystem 105b:e0f7, 1eac:8000 or 17aa:e0e6, experimental; qmi-chip-id=2,qmi-board-id=255), never a generic one.')
   'qcom-unverified' = @('not supported: unverified Qualcomm WCN7850 OEM board (keeping qcwlan)', 'Automatic takeover is currently restricted to subsystems E0F7105B, 80001EAC and E0E617AA. Keep Qualcomm qcwlan in place on other OEM boards until an exact BDF and hand-back are verified.')
   'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'supported-aic-usb' = @('supported by nekodrop (experimental, on-demand AirDrop, 2.4 GHz channel 6; USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
@@ -421,6 +421,40 @@ function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
     if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
   }
   return $false
+}
+
+# NetSecurity reports a missing group as a query miss on a clean install.
+# Other lookup errors must not be mistaken for an empty set of rules.
+function Get-NekoDropFirewallGroup([string]$group, [scriptblock]$query = {
+  param($name)
+  Get-NetFirewallRule -Group $name -ErrorAction Stop
+}) {
+  try {
+    & $query $group
+  } catch {
+    if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or
+        $_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw }
+  }
+}
+
+# A group query can return a rule that disappeared before removal (#923).
+# Only tolerate that exact provider error, and verify the postcondition.
+function Clear-NekoDropFirewallGroup([string]$group, $rules, [scriptblock]$remove, [scriptblock]$readBack) {
+  $verify = $false
+  foreach ($rule in $rules) {
+    if ($rule.Group -ne $group) { continue }
+    try {
+      & $remove $rule
+    } catch {
+      if ($_.FullyQualifiedErrorId -ne 'Windows System Error 2,Remove-NetFirewallRule' -or
+          $_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+      $verify = $true
+    }
+  }
+  if ($verify) {
+    $left = @(& $readBack | Where-Object { $_.Group -eq $group })
+    if ($left.Count) { throw "Firewall cleanup incomplete: $($left.Count) rule(s) remain in $group" }
+  }
 }
 
 function Select-BlockingNekoDropFirewallRules($rules, [string]$installDir) {
@@ -1410,6 +1444,45 @@ if ($SelfTest) {
     if (-not (Ascii ($WifiKinds[$k] -join ' '))) { $fail += "kind $k text is not ASCII" }
   }
 
+  # Offline only: exercise a disappearing rule without calling NetSecurity.
+  foreach ($queryId in 'CmdletizationQuery_NotFound_Group,Get-NetFirewallRule', 'CmdletizationQuery_NotFound_Group') {
+    $noRules = @(Get-NekoDropFirewallGroup 'test' {
+      throw [System.Management.Automation.ErrorRecord]::new(
+        [InvalidOperationException]::new(), $queryId,
+        [System.Management.Automation.ErrorCategory]::ObjectNotFound, 'test')
+    })
+    if ($noRules.Count) { $fail += "unexpected firewall results for missing group: $queryId" }
+  }
+  $lookupFailed = $false
+  try { Get-NekoDropFirewallGroup 'test' { throw 'provider unavailable' } } catch { $lookupFailed = $true }
+  if (-not $lookupFailed) { $fail += 'firewall lookup failure hidden' }
+  $fwSamples = @(
+    [pscustomobject]@{Group='test'; Name='gone'},
+    [pscustomobject]@{Group='other'; Name='unrelated'},
+    [pscustomobject]@{Group='test'; Name='next'}
+  )
+  $removed = [Collections.Generic.List[string]]::new()
+  $mockRemove = {
+    param($rule)
+    $removed.Add($rule.Name)
+    if ($rule.Name -eq 'gone') {
+      throw [System.Management.Automation.ErrorRecord]::new(
+        [IO.FileNotFoundException]::new(), 'Windows System Error 2,Remove-NetFirewallRule',
+        [System.Management.Automation.ErrorCategory]::ObjectNotFound, $rule)
+    }
+  }
+  Clear-NekoDropFirewallGroup 'test' $fwSamples $mockRemove { $fwSamples[1] }
+  if (($removed -join ',') -ne 'gone,next') { $fail += 'stale rule prevented scoped cleanup' }
+  foreach ($case in 'denied','remaining','read failure') {
+    $rejected = $false
+    try {
+      if ($case -eq 'denied') { Clear-NekoDropFirewallGroup 'test' $fwSamples { throw 'denied' } { } }
+      if ($case -eq 'remaining') { Clear-NekoDropFirewallGroup 'test' $fwSamples $mockRemove { $fwSamples[0] } }
+      if ($case -eq 'read failure') { Clear-NekoDropFirewallGroup 'test' $fwSamples $mockRemove { throw 'read failure' } }
+    } catch { $rejected = $true }
+    if (-not $rejected) { $fail += "firewall cleanup ignored $case" }
+  }
+
   # Stale Windows Firewall Block rules targeting nekodrop executables (#277).
   $fwTarget = 'C:\Program Files\nekodrop'
   if (-not (Test-NekoDropFirewallProgram 'C:\Program Files\nekodrop\python\python.exe' $fwTarget)) { $fail += 'exact python.exe path not matched' }
@@ -2289,7 +2362,13 @@ if ($lanShareOnly) {
   }
 }
 Step 'firewall: AirDrop (link-local), OPPO Share, LocalSend, Quick Share, Huawei and Xiaomi Share (local subnet)' {
-  Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  $previousRules = @(Get-NekoDropFirewallGroup $FirewallGroup)
+  Clear-NekoDropFirewallGroup $FirewallGroup $previousRules {
+    param($rule)
+    $rule | Remove-NetFirewallRule -ErrorAction Stop
+  } {
+    Get-NekoDropFirewallGroup $FirewallGroup
+  }
   # Remove explicit Block rules for nekodrop's executables (commonly left behind
   # when a user clicks Cancel on a Windows Firewall prompt for python.exe; Block
   # always overrides Allow and breaks IPv6 mDNS loopback discovery, #277).

@@ -67,7 +67,7 @@ public:
 
 private:
   static constexpr size_t kMaxQueue = 4096;
-  static constexpr size_t kFreePoolMax = 64;
+  static constexpr size_t kFreePoolMax = 512;
   static constexpr unsigned kWriterThreads = 1;
   struct PendingOp {
     OVERLAPPED ov{};
@@ -84,7 +84,8 @@ private:
   void recycle_buf(std::vector<uint8_t> &&buf);
   bool submit_buf(std::vector<uint8_t> &&frame);
   void write_loop(unsigned index);
-  bool write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx);
+  bool write_one(std::vector<uint8_t> &&frame, WriteCtx &ctx,
+                 std::vector<std::vector<uint8_t>> *reclaimed = nullptr);
   void *_handle = nullptr;
   void *_read_event = nullptr;
   bool _read_pending = false;

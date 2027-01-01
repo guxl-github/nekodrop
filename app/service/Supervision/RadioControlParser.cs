@@ -188,6 +188,10 @@ internal static class RadioControlParser
 
     static void ParseLegacyLine(string text, List<RadioControlEvent> events)
     {
+        if (text.Contains("register proxy I/O failed", StringComparison.Ordinal))
+        {
+            events.Add(new RadioFaultEvent("register_io", text));
+        }
         if (Supervisor.OffBus(text))
             events.Add(new RadioFaultEvent("off_bus", text));
 

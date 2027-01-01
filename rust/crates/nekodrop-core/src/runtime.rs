@@ -35,6 +35,12 @@ struct Hosts {
 impl Hosts {
     fn apply(&mut self, settings: Settings) {
         if self.applied.as_ref() != Some(&settings) {
+            if self.applied.as_ref().is_some_and(|old| old.language != settings.language) {
+                let locale = crate::l10n::L::resolve(&settings.language);
+                for plugin in &self.plugins.engines {
+                    plugin.notify_locale(locale);
+                }
+            }
             self.protocols.apply(&settings);
             self.applied = Some(settings);
         }

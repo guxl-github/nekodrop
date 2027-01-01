@@ -184,6 +184,7 @@ struct Incoming {
 }
 #[derive(Default)]
 pub(super) struct Transfers {
+    pub(super) cameras: nekodrop_core::cameras::Catalog,
     peers: Vec<PeerDevice>,
     // (discovery generation, durable selector, presence). No receive-policy lookup.
     links: HashMap<String, (String, String, String)>,
@@ -192,6 +193,7 @@ pub(super) struct Transfers {
     plugin_labels: HashMap<String, String>,
     stale: HashMap<String, Instant>,
     outgoing: HashMap<String, Outgoing>,
+    pub(super) completed_send: Option<(String, String, u64, f64)>,
     outcomes: HashMap<String, String>,
     reset_at: HashMap<String, Instant>,
     incoming: HashMap<String, Incoming>,
@@ -202,6 +204,9 @@ pub(super) struct Transfers {
     looking: Option<Instant>,
     pairing: XiaomiSharePairing,
     pub pulse: u64,
+    // A session latch set only on a live, completed transfer. Never infer
+    // success by diffing on-disk history: older records may have no stable ID.
+    pub transfer_succeeded: bool,
     pub batch: u64,
     last_batch: Option<Instant>,
     defaults: Option<nekodrop_core::default_target::DefaultAutoDispatch>,
@@ -617,7 +622,12 @@ impl Transfers {
                     "receiving":info.receiving,"receiveProgressKnown":info.total>0,"totalBytes":info.total}))
             });
             let model=p.model.to_lowercase();
-            let kind=if model.contains("pad")||model.contains("tablet"){"tablet"}else if model.contains("book")||model.contains("laptop"){"laptop"}
+            // AirDrop cameras can report a MacBook compatibility model. Use the
+            // complete sender name for the icon, never for identity or trust.
+            let sender = p.ask.as_ref().map(|a| a.sender.as_str())
+                .filter(|name| !name.is_empty()).unwrap_or(&p.name);
+            let camera = p.protocol == "airdrop" && self.cameras.contains(sender);
+            let kind=if camera {"camera"} else if model.contains("pad")||model.contains("tablet"){"tablet"}else if model.contains("book")||model.contains("laptop"){"laptop"}
                 else if model.contains("desktop")||model.contains("windows")||model.contains("imac"){"desktop"}else{"phone"};
             let mut status=match p.state.as_str(){
                 "sending"|"finishing"=>send.map_or_else(||percent("send.sending",pct),|v|v.meter.label(percent("send.sending",pct),s.show_transfer_speed&&p.state=="sending")),
@@ -1164,6 +1174,7 @@ impl Transfers {
                         self.clear_request(id);
                         return Err(error);
                     }
+                    self.transfer_succeeded = true;
                     self.pulse += 1;
                     let mut relayed = false;
                     if let Some(target) = relay {
@@ -1300,6 +1311,7 @@ impl Transfers {
                             send.meter.done,
                         ));
                     }
+                    self.completed_send = Some((id.to_owned(), p.state.clone(), send.meter.done, send.progress));
                     if let Some(text) = outcome.as_ref().filter(|_| listed) {
                         self.outcomes.insert(p.id.clone(), text.clone());
                     }
@@ -1337,6 +1349,8 @@ impl Transfers {
                     }
                     batch.extend(core.history());
                     core.save_history(&batch).map_err(err)?;
+                    self.transfer_succeeded |= count > 0 && p.state == "sent"
+                        && msg["allFilesSent"] != false && msg["confirmed"] != false;
                 }
             }
             _ => {}
@@ -1387,7 +1401,23 @@ impl Transfers {
                 .iter_mut()
                 .find(|p| p.id == key && !p.busy && !p.for_ask && !p.unsupported && !self.stale.contains_key(&key))
             else {
-                errors.push(key);
+                // The radar snapshot may outlive a sendable peer. Do not
+                // expose the routing key or retry against a replacement.
+                let peer = self.peers.iter().filter(|p| p.id == key)
+                    .max_by_key(|p| (!p.for_ask, p.busy));
+                let reason = match peer {
+                    Some(p) if p.busy && !p.for_ask => "link.busy",
+                    _ if self.stale.contains_key(&key) => "link.changed",
+                    Some(_) => "link.blocked",
+                    None => "link.changed",
+                };
+                let message = L::t(reason);
+                let name = peer.map(|p| p.name.trim()).unwrap_or_default();
+                errors.push(if name.is_empty() || name.contains(&key) {
+                    message
+                } else {
+                    format!("{name}: {message}")
+                });
                 continue;
             };
             let id = Uuid::new_v4().to_string();
@@ -1428,6 +1458,9 @@ impl Transfers {
             return Err(errors.join("; "));
         }
         Ok(())
+    }
+    pub(super) fn job_progress(&self, id:&str)->Option<(f64,u64)> {
+        self.outgoing.get(id).map(|job|(job.progress,job.meter.done))
     }
     /// Keep an explicit accessibility confirmation bound to exactly one transfer.
     pub(super) fn outgoing_id(&self, device:&str)->Option<&str> {
@@ -1693,6 +1726,38 @@ mod transfer_parity {
     }
 
     #[test]
+    fn unavailable_send_targets_do_not_leak_routing_keys_or_start_transfers() {
+        with_airdrop(|core, tr| {
+            let key = "airdrop:sample-peer";
+            let rejected = |tr: &mut Transfers, reason: &str, prefix: &str| {
+                let error = tr.send(core, vec!["a.txt".into()], vec![key.into()]).unwrap_err();
+                assert_eq!(error, format!("{prefix}{}", L::t(reason)));
+                assert!(!error.contains(key));
+                assert!(tr.outgoing.is_empty());
+                assert!(core.history().is_empty());
+            };
+            rejected(tr, "link.changed", "");
+            tr.peers.push(PeerDevice::new(key, "Phone", "airdrop"));
+            tr.stale.insert(key.into(), Instant::now());
+            rejected(tr, "link.changed", "Phone: ");
+            tr.peers[0].busy = true;
+            rejected(tr, "link.busy", "Phone: ");
+            tr.stale.clear();
+            tr.peers[0].busy = false;
+            tr.peers[0].for_ask = true;
+            rejected(tr, "link.blocked", "Phone: ");
+            tr.peers.push(PeerDevice::new(key, "Sender", "airdrop"));
+            tr.peers[1].busy = true;
+            rejected(tr, "link.busy", "Sender: ");
+            tr.peers[1].busy = false;
+            tr.peers[1].unsupported = true;
+            rejected(tr, "link.blocked", "Sender: ");
+            tr.peers[1].name = key.into();
+            rejected(tr, "link.blocked", "");
+        });
+    }
+
+    #[test]
     fn air_send_tracks_retry_and_terminal_even_after_the_peer_row_disappears() {
         with_airdrop(|core, tr| {
             queue_air(tr, "tx");
@@ -1758,6 +1823,30 @@ mod transfer_parity {
                 assert!(tr.finished() && !tr.has_air_work());
             });
         }
+    }
+
+    #[test]
+    fn prompt_waits_for_a_live_completed_transfer() {
+        for frame in [
+            json!({"event":"send","id":"tx","state":"sending"}),
+            json!({"event":"send","id":"tx","state":"declined"}),
+            json!({"event":"send","id":"tx","state":"cancelled"}),
+            json!({"event":"send","id":"tx","state":"failed"}),
+            json!({"event":"send","id":"tx","state":"sent","confirmed":false}),
+            json!({"event":"send","id":"tx","state":"done","allFilesSent":false,"sentItems":[]}),
+        ] {
+            with_airdrop(|core, tr| {
+                queue_air(tr, "tx");
+                air(core, tr, frame);
+                assert!(!tr.transfer_succeeded);
+            });
+        }
+        with_airdrop(|core, tr| {
+            queue_air(tr, "tx");
+            air(core, tr, json!({"event":"send","id":"tx","state":"done"}));
+            assert!(tr.transfer_succeeded);
+            assert!(!Transfers::default().transfer_succeeded);
+        });
     }
 
     #[test]
@@ -1966,6 +2055,60 @@ mod transfer_parity {
             assert!(!tr.has_air_work());
             assert!(tr.peers[0].ask.is_none());
         });
+    }
+
+    #[test]
+    fn camera_asks_override_compatibility_model_only_for_display() {
+        for (protocol, name, model, expected) in [
+            ("airdrop", "Nikon ZR", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon ZR", "", "camera"),
+            ("airdrop", "Nikon ZR", "iPhone16,1", "camera"),
+            ("airdrop", "Nikon Zf", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon Z8", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon Z9", "MacBookPro18,1", "camera"),
+            ("airdrop", "RICOH GR", "MacBookPro18,1", "camera"),
+            ("airdrop", "RICOH GR III", "RICOH GR III", "camera"),
+            ("airdrop", "RICOH GR IIIx", "", "camera"),
+            ("airdrop", "RICOH GR IV", "iPhone16,1", "camera"),
+            ("airdrop", "Ricoh GR III", "", "camera"),
+            ("airdrop", "Ricoh GR IIIx", "", "camera"),
+            ("airdrop", "Ricoh GR IV", "", "camera"),
+            ("airdrop", "GR III", "", "camera"),
+            ("airdrop", "GR IIIx", "", "camera"),
+            ("airdrop", "GR IV", "", "camera"),
+            ("airdrop", "RICOH GR IV Pro", "MacBookPro18,1", "laptop"),
+            ("airdrop", "Ricoh GR IIIx Studio", "iPhone16,1", "phone"),
+            ("airdrop", "RICOH GR II", "iPhone16,1", "camera"),
+            ("airdrop", "Studio", "RICOH GR III", "phone"),
+            ("localsend", "RICOH GR III", "Windows", "desktop"),
+            ("airdrop", "Nikon ZR Pro", "MacBookPro18,1", "laptop"),
+            ("airdrop", "Nikon Z f", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon Zoe Phone", "iPhone16,1", "phone"),
+            ("airdrop", "Nikon Zoe's iPhone", "iPhone16,1", "phone"),
+            ("airdrop", "Nikon Z70", "MacBookPro18,1", "laptop"),
+            ("airdrop", "Studio", "Nikon ZR", "phone"),
+            ("airdrop", "Canon EOS R5", "MacBookPro18,1", "camera"),
+            ("airdrop", "Nikon D850", "MacBookPro18,1", "camera"),
+            ("localsend", "Nikon ZR", "Windows", "desktop"),
+            ("localsend", "Canon EOS R5", "Windows", "desktop"),
+        ] {
+            let mut tr = Transfers::default();
+            let mut peer = PeerDevice::new("fixture", name, protocol);
+            peer.model = model.into();
+            tr.peers.push(peer);
+            assert_eq!(tr.devices(&Settings::default())[0]["deviceKind"], expected);
+        }
+        for sender in ["Nikon ZR", "RICOH GR", "RICOH GR III", "Ricoh GR IIIx", "GR IV"] {
+            with_airdrop(|core, tr| {
+                air(core, tr, json!({"event":"asked","id":"rx","sender":sender,
+                    "model":"MacBookPro18,1","waits":true}));
+                let rows = tr.devices(&Settings::default());
+                assert_eq!(rows[0]["deviceKind"], "camera", "{sender}");
+                assert_eq!(rows[0]["ask"]["model"], "MacBookPro18,1");
+                assert_eq!(rows[0]["protocol"], "airdrop");
+                assert_eq!(rows[0]["forAsk"], true);
+            });
+        }
     }
 
     #[test]

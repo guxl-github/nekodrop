@@ -150,6 +150,7 @@ impl Ui {
                 "laptop" => "\u{e7f8}",
                 "desktop" => "\u{e7f4}",
                 "tablet" => "\u{e70a}",
+                "camera" => "\u{e722}",
                 _ => "\u{e8ea}",
             };
             let receiving = incoming && !waiting;

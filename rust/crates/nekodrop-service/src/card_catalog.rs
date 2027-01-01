@@ -224,13 +224,20 @@ impl AdapterCapabilities {
         min_bar_bytes: 0x100000,
         station_on_24ghz: true,
     };
-    /// Qualcomm WCN7850 (FastConnect 7800, 17CB:1107): 2 MiB BAR0, on-demand AWDL VHT80.
+    /// Qualcomm WCN7850 (FastConnect 7800, 17CB:1107): 2 MiB BAR0, on-demand 5 GHz VHT80 AWDL
+    /// by default so existing verified boards (E0F7105B, 80001EAC) keep on-demand behavior.
     pub const QCA_WCN7850: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
         supports_aggregate: false,
         min_bar_bytes: 0x200000,
         station_on_24ghz: true,
+    };
+    /// Qualcomm WCN7850 concurrent capability (2.4 GHz DBS / 5 GHz MCC STA beside AWDL),
+    /// scoped to boards with concurrent hardware evidence (`SUBSYS_E0E617AA`).
+    pub const QCA_WCN7850_CONCURRENT: Self = Self {
+        supports_concurrent_wifi: true,
+        ..Self::QCA_WCN7850
     };
     pub const MT7902: Self = Self {
         supports_concurrent_wifi: true,
@@ -426,10 +433,18 @@ fn is_rtl_composite_non_wlan_function(instance_id: &str) -> bool {
 
 // Other MT7921 revisions and the RZ608 keep the on-demand fallback (#72).
 const MT7921_CONCURRENT_ID: &str = r"PCI\VEN_14C3&DEV_7961&SUBSYS_46801A3B&REV_00";
+// Only E0E617AA has concurrent WCN7850 hardware evidence; E0F7105B and 80001EAC stay on demand.
+const WCN7850_CONCURRENT_ID: &str = r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA";
 
 /// Newly supported Concurrent boards must not inherit an old default as consent.
 pub fn concurrent_opt_in_key(instance_id: &str) -> Option<&'static str> {
-    matches_prefix_id(instance_id, MT7921_CONCURRENT_ID).then_some(MT7921_CONCURRENT_ID)
+    if matches_prefix_id(instance_id, MT7921_CONCURRENT_ID) {
+        Some(MT7921_CONCURRENT_ID)
+    } else if matches_prefix_id(instance_id, WCN7850_CONCURRENT_ID) {
+        Some(WCN7850_CONCURRENT_ID)
+    } else {
+        None
+    }
 }
 
 fn matches_prefix_id(instance_id: &str, prefix: &str) -> bool {
@@ -1135,9 +1150,13 @@ pub fn classify_instance_id_with_plugins(
         }
         if bus == RadioBus::Pci && vendor == "17CB" && device == "1107" {
             if wcn7850_verified_subsys_id(instance_id).is_some() {
-                return builtin_profiles()
+                let mut profile = builtin_profiles()
                     .into_iter()
-                    .find(|p| p.chip == ChipKind::QcaWcn7850);
+                    .find(|p| p.chip == ChipKind::QcaWcn7850)?;
+                if matches_prefix_id(instance_id, WCN7850_CONCURRENT_ID) {
+                    profile.capabilities = AdapterCapabilities::QCA_WCN7850_CONCURRENT;
+                }
+                return Some(profile);
             }
             return Some(qca_wcn7850_unverified_profile());
         }
@@ -1409,6 +1428,10 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
         && !matches_prefix_id(instance_or_hw_id, MT7921_CONCURRENT_ID)
     {
         AdapterCapabilities::MTK_ONDEMAND
+    } else if chip == ChipKind::QcaWcn7850
+        && matches_prefix_id(instance_or_hw_id, WCN7850_CONCURRENT_ID)
+    {
+        AdapterCapabilities::QCA_WCN7850_CONCURRENT
     } else {
         m.capabilities
     };
@@ -2000,6 +2023,9 @@ mod tests {
         assert_eq!(p.chip, ChipKind::QcaWcn7850);
         assert_eq!(p.vendor_name, "Qualcomm");
         assert!(p.active);
+        assert_eq!(p.capabilities, AdapterCapabilities::QCA_WCN7850);
+        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert!(concurrent_opt_in_key(verified).is_none());
         assert_eq!(
             match_active(r"pci\ven_17cb&dev_1107&subsys_e0f7105b&rev_01\4&1"),
             Some(p.clone())
@@ -2017,7 +2043,9 @@ mod tests {
             assert!(match_active(unknown).is_none(), "{unknown} must not be taken over automatically");
             assert!(manual_profile(unknown, "wcn7850").is_none(), "{unknown} must not match manual wcn7850");
         }
-        assert!(manual_profile(verified, "wcn7850").is_some());
+        let manual = manual_profile(verified, "wcn7850").expect("verified E0F7105B manual profile");
+        assert_eq!(manual.capabilities, AdapterCapabilities::QCA_WCN7850);
+        assert!(!manual.capabilities.supports_concurrent_wifi);
         assert!(manual_profile(r"PCI\VEN_17CB&DEV_1103&SUBSYS_E0F7105B", "wcn7850").is_none());
 
         // Long-transfer BLE coexistence bypass is scoped strictly to the verified 105B:E0F7 board.
@@ -2055,8 +2083,11 @@ mod tests {
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_80001EAC",
         ] {
             let p = match_active(id).unwrap_or_else(|| panic!("{id} must be active"));
-            assert_eq!(p, first, "{id} must use the same WCN7850 profile");
-            assert!(manual_profile(id, "wcn7850").is_some(), "{id}");
+            assert_eq!(p, first, "{id} must keep the on-demand WCN7850 profile");
+            assert!(!p.capabilities.supports_concurrent_wifi, "{id}");
+            assert!(concurrent_opt_in_key(id).is_none(), "{id}");
+            let m = manual_profile(id, "wcn7850").expect("manual 80001EAC");
+            assert_eq!(m.capabilities, AdapterCapabilities::QCA_WCN7850, "{id}");
             assert!(keep_ble_beacon_during_transfer(&p, id), "{id}");
             // Each board is reported under its own subsystem ID, never the other one's.
             assert_eq!(
@@ -2080,15 +2111,24 @@ mod tests {
 
     #[test]
     fn qca_wcn7850_accepts_17aae0e6_and_rejects_near_misses() {
-        let first = match_active(r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1").unwrap();
+        let mut expected = match_active(r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0F7105B&REV_01\4&1").unwrap();
+        assert!(!expected.capabilities.supports_concurrent_wifi);
+        expected.capabilities = AdapterCapabilities::QCA_WCN7850_CONCURRENT;
         for id in [
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA&REV_01\4&1",
             r"pci\ven_17cb&dev_1107&subsys_e0e617aa&rev_01\4&1",
             r"PCI\VEN_17CB&DEV_1107&SUBSYS_E0E617AA",
         ] {
             let p = match_active(id).unwrap_or_else(|| panic!("{id} must be active"));
-            assert_eq!(p, first, "{id} must use the same WCN7850 profile");
-            assert!(manual_profile(id, "wcn7850").is_some(), "{id}");
+            assert_eq!(p, expected, "{id} must enable per-board concurrent WCN7850 capabilities");
+            assert!(p.capabilities.supports_concurrent_wifi, "{id}");
+            assert_eq!(
+                concurrent_opt_in_key(id),
+                Some(WCN7850_CONCURRENT_ID),
+                "{id} must require explicit concurrent opt-in"
+            );
+            let m = manual_profile(id, "wcn7850").expect("manual E0E617AA");
+            assert_eq!(m.capabilities, AdapterCapabilities::QCA_WCN7850_CONCURRENT, "{id}");
             assert!(keep_ble_beacon_during_transfer(&p, id), "{id}");
             assert_eq!(
                 wcn7850_verified_subsys_id(id),
@@ -2106,6 +2146,7 @@ mod tests {
             assert!(match_active(other).is_none(), "{other} must stay on its own driver");
             assert!(manual_profile(other, "wcn7850").is_none(), "{other}");
             assert!(wcn7850_verified_subsys_id(other).is_none(), "{other}");
+            assert!(concurrent_opt_in_key(other).is_none(), "{other}");
         }
     }
 

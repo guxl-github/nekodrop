@@ -253,11 +253,14 @@ async fn run_sandbox(id: String, address: String, prefix: String) -> i32 {
     });
 
     // Send initial config command to child before signaling ready.
-    let config_cmd = json!({
+    let mut config_cmd = json!({
         "do": "config",
         "values": load_plugin_config_values(&manifest),
         "ancsGranted": engine.allows(permissions::BLUETOOTH) && engine.allows(permissions::ANCS),
     });
+    if engine.has_ui() {
+        config_cmd["locale"] = nekodrop_core::l10n::L::resolve(&settings.language).into();
+    }
     if let Err(e) = child.write_line(&config_cmd.to_string()) {
         eprintln!("plugin {id}: failed to send config: {e}");
         return 1;

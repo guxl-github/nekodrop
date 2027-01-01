@@ -49,6 +49,17 @@ static int failures = 0;
 
 int main(int argc, char **argv) {
   EXPECT_SIZE(IgtkCmdV2, 52);
+  uint8_t tkip_api[16] = {};
+  if (fw_supports_tkip(tkip_api)) {
+    std::printf("FAIL TKIP accepted without MIC keys and receive validation\n");
+    failures++;
+  }
+  tkip_api[kFwApiTkipMicKeys / 8] |= 1u << (kFwApiTkipMicKeys % 8);
+  tkip_api[kFwApiDeprecateTtak / 8] |= 1u << (kFwApiDeprecateTtak % 8);
+  if (!fw_supports_tkip(tkip_api)) {
+    std::printf("FAIL TKIP rejected with both required firmware capabilities\n");
+    failures++;
+  }
   // Compare the entire firmware command against bytes, not a second C++ struct.
   const uint8_t test_igtk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   for (unsigned id : {4u, 5u}) {
@@ -521,6 +532,10 @@ int main(int argc, char **argv) {
                   fw.has_capa(IWX_UCODE_TLV_CAPA_CDB_SUPPORT),
                   fw.has_capa(IWX_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS),
                   fw.has_api(IWX_UCODE_TLV_API_REGULATORY_NVM_INFO));
+      if (std::strcmp(name, "iwlwifi-cc-a0-68.ucode") == 0 && !fw_supports_tkip(fw.ucode_api)) {
+        std::printf("FAIL AX200 firmware lacks the TKIP capabilities its key path requires\n");
+        failures++;
+      }
       const bool ax210 = std::strncmp(name, "iwlwifi-so-", 11) == 0 || std::strncmp(name, "iwlwifi-ty-", 11) == 0;
       if (std::strcmp(name, "iwlwifi-so-a0-hr-b0-68.ucode") == 0) {
         const auto card = cards::select(0x7AF0, 0x430, 0x0010a100, 0x00748086);
@@ -1167,6 +1182,20 @@ int main(int argc, char **argv) {
       const uint64_t back = t;
       for (; t - back < sta_yield::kVisitUS - 100000; t += 100000) early |= y.tick(t, n += 5, true) == Action::Pause;
       CHECK(!early, "the visit lasts its full time");
+    }
+    {
+      sta_yield::BusyNotice notice;
+      CHECK(!notice.begin(false, true, false, 200000, 200000), "same channel cannot report shortened AWDL bursts");
+      CHECK(!notice.begin(true, true, false, 200000, 200000), "idle AWDL or refused pause is not a burst");
+      CHECK(!notice.begin(true, true, true, 15000000, 200000), "BA hold is not a burst even under 120 s hold");
+      CHECK(!notice.begin(true, true, true, 250000, 200000), "bounded Ma turn is not an AP burst");
+      CHECK(notice.begin(true, true, true, 200000, 200000), "first applied short burst is reported");
+      CHECK(!notice.begin(true, true, false, 200000, 200000) && !notice.begin(true, true, true, 200000, 200000),
+            "AP visits do not duplicate a busy period");
+      CHECK(!notice.begin(false, true, false, 200000, 200000) && notice.begin(true, true, true, 200000, 200000),
+            "reassociation starts a new busy period");
+      CHECK(!notice.begin(true, false, true, 4500000, 200000) && notice.begin(true, true, true, 200000, 200000),
+            "quiet traffic rearms the notice");
     }
     {
       /* Whether the access point is in use, from the station's own byte counts
