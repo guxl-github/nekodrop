@@ -197,6 +197,8 @@ export const openThemesFolder = () => fire('open_themes_folder');
 
 export const getCards = () => invoke<RadioCardDto[]>('get_cards');
 export const selectManualCard = (id: string) => invoke<void>('select_manual_card', { id });
+export const setCardBlocked = (id: string, blocked: boolean) =>
+  invoke<void>('set_card_blocked', { id, blocked });
 
 export const setRelayRules = (rules: RelayRuleDto[]) => invoke<void>('set_relay_rules', { rules });
 export const setDefaultTargets = (targets: DefaultTargetDto[]) =>

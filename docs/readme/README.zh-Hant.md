@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>繁體中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a>
+  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>繁體中文</b> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a> · <a href="README.tr.md">Türkçe</a>
 </p>
 
 <p align="center">
@@ -306,6 +306,8 @@ nekodrop 建立在這些開源專案的基礎上，感謝它們的作者。
 - **參考**：[OpenDrop](https://github.com/seemoo-lab/opendrop) · [owly](https://github.com/t4t5/owly) · [MTA-rs](https://github.com/TongWei-TV/MTA-rs) · [mtapy](https://github.com/est/mtapy) · [open_share_me](https://github.com/victorlpgazolli/open_share_me) · [Argus](https://github.com/Ray-lea/Argus) · [Windows-driver-samples](https://github.com/microsoft/Windows-driver-samples) · OpenBSD `iwx(4)` · Linux `iwlwifi`
 
 [每個專案的具體用途和授權條款](../CREDITS.zh-CN.md#代码来源)
+
+搭配使用：[OmniGet](https://github.com/tonhowtf/omniget) — 免費開源的桌面下載器，支援 Windows、macOS 與 Linux。[更多程式](../wiki/Works-Well-With.md)。
 
 ## Star 趨勢
 

@@ -79,6 +79,13 @@ impl Supervisor {
             s.rt.hold = true;
             return Err("unclean station radio shutdown".into());
         }
+        let old = {
+            let s = self.lock();
+            old.filter(|c| {
+                !card::matches_blocked_list(&c.instance_id, &s.config.blocked_cards)
+                    && !card::matches_blocked_list(&c.hardware_id, &s.config.blocked_cards)
+            })
+        };
         let fresh = old.is_none();
         let c = match old.or_else(|| self.hw.find(None)) {
             Some(c) => c,

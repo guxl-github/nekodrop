@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a> · <a href="README.ru.md">Русский</a> · <b>Українська</b>
+  <a href="../../README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a> · <a href="README.ru.md">Русский</a> · <b>Українська</b> · <a href="README.tr.md">Türkçe</a>
 </p>
 
 <p align="center">
@@ -303,6 +303,8 @@ nekodrop спирається на ці проєкти з відкритим к�
 - **Вивчено як довідкові**: [OpenDrop](https://github.com/seemoo-lab/opendrop) · [owly](https://github.com/t4t5/owly) · [MTA-rs](https://github.com/TongWei-TV/MTA-rs) · [mtapy](https://github.com/est/mtapy) · [open_share_me](https://github.com/victorlpgazolli/open_share_me) · [Argus](https://github.com/Ray-lea/Argus) · [Windows-driver-samples](https://github.com/microsoft/Windows-driver-samples) · OpenBSD `iwx(4)` · Linux `iwlwifi`
 
 [Призначення та ліцензія кожного проєкту](../CREDITS.md#where-the-code-comes-from)
+
+Добре поєднується з [OmniGet](https://github.com/tonhowtf/omniget): безкоштовним завантажувачем із відкритим кодом для Windows, macOS і Linux. [Інші програми](../wiki/Works-Well-With-en.md).
 
 ## Історія зірок
 

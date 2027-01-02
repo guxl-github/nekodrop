@@ -130,6 +130,147 @@ mod tests {
         s.cards["models"] = json!([]);
         assert!(form.manual(&s).is_none());
     }
+    #[test]
+    fn managed_cards_filters_unrecognized_and_retains_offline_blocked() {
+        let cards = json!({
+            "candidates": [
+                {"hw": r"PCI\VEN_10EC&DEV_8126", "name": "Realtek PCIe 5GbE", "recognized": false},
+                {"hw": r"PCI\VEN_14C3&DEV_7925", "name": "MediaTek Wi-Fi 7 MT7925", "recognized": true},
+                {"hw": r"USB\VID_A69C&PID_88DE", "name": "AIC8800DC", "recognized": true},
+            ]
+        });
+        let wifi = json!({
+            "hardwareId": r"USB\VID_A69C&PID_88DE",
+            "blockedCards": [r"PCI\VEN_14C3&DEV_7925", r"USB\VID_0BDA&PID_C820"],
+        });
+        let items = super::managed_cards(&cards, &wifi);
+        assert_eq!(items.len(), 3);
+        assert!(super::should_show_allow_list(&items));
+        assert_eq!(items[0].hw, r"PCI\VEN_14C3&DEV_7925");
+        assert!(items[0].blocked && !items[0].active && items[0].present);
+        assert_eq!(items[1].hw, r"USB\VID_A69C&PID_88DE");
+        assert!(!items[1].blocked && items[1].active && items[1].present);
+        assert_eq!(items[2].hw, r"USB\VID_0BDA&PID_C820");
+        assert!(items[2].blocked && !items[2].active && !items[2].present);
+
+        // Single recognized Wi-Fi card + wired NIC, nothing blocked -> hide allow list.
+        let single_cards = json!({
+            "candidates": [
+                {"hw": r"PCI\VEN_10EC&DEV_8126", "name": "Realtek PCIe 5GbE", "recognized": false},
+                {"hw": r"PCI\VEN_14C3&DEV_7925", "name": "MediaTek Wi-Fi 7 MT7925", "recognized": true},
+            ]
+        });
+        let single_items = super::managed_cards(&single_cards, &json!({"hardwareId": r"PCI\VEN_14C3&DEV_7925"}));
+        assert_eq!(single_items.len(), 1);
+        assert!(!super::should_show_allow_list(&single_items));
+
+        // Same single card, but blocked -> keep allow list visible so user can re-enable it.
+        let blocked_single = super::managed_cards(
+            &single_cards,
+            &json!({"blockedCards": [r"PCI\VEN_14C3&DEV_7925"]}),
+        );
+        assert_eq!(blocked_single.len(), 1);
+        assert!(super::should_show_allow_list(&blocked_single));
+        assert!(super::all_cards_blocked(false, &blocked_single));
+
+        // Offline blocked card + unblocked present card -> NOT all_blocked when active card is empty.
+        let mixed = super::managed_cards(
+            &single_cards,
+            &json!({"blockedCards": [r"USB\VID_0BDA&PID_C820"]}),
+        );
+        assert!(super::should_show_allow_list(&mixed));
+        assert!(!super::all_cards_blocked(false, &mixed));
+
+        // Only an offline blocked card with an unrecognized NIC present -> NOT all_blocked,
+        // so the manual card picker stays available.
+        let only_unrecognized = json!({
+            "candidates": [
+                {"hw": r"PCI\VEN_10EC&DEV_8126", "name": "Realtek PCIe 5GbE", "recognized": false},
+            ]
+        });
+        let offline_only = super::managed_cards(
+            &only_unrecognized,
+            &json!({"blockedCards": [r"USB\VID_0BDA&PID_C820"]}),
+        );
+        assert!(super::should_show_allow_list(&offline_only));
+        assert!(!super::all_cards_blocked(false, &offline_only));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ManagedCard {
+    hw: String,
+    name: String,
+    blocked: bool,
+    active: bool,
+    present: bool,
+}
+
+fn blocked_hw_list(wifi: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in wifi["blockedCards"].as_array().into_iter().flatten() {
+        let Some(hw) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let norm = hw.to_ascii_uppercase();
+        if !out.iter().any(|existing: &String| existing == &norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn managed_cards(cards: &Value, wifi: &Value) -> Vec<ManagedCard> {
+    let blocked = blocked_hw_list(wifi);
+    let active_hw = wifi["hardwareId"].as_str().unwrap_or_default();
+    let mut out: Vec<ManagedCard> = Vec::new();
+    for item in cards["candidates"].as_array().into_iter().flatten() {
+        let Some(hw) = item["hw"].as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let is_blocked = blocked.iter().any(|b| b.eq_ignore_ascii_case(hw));
+        let recognized = item["recognized"] == true;
+        if !recognized && !is_blocked {
+            continue;
+        }
+        if out.iter().any(|existing| existing.hw.eq_ignore_ascii_case(hw)) {
+            continue;
+        }
+        let name = item["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(hw)
+            .to_owned();
+        let active = !is_blocked && !active_hw.is_empty() && active_hw.eq_ignore_ascii_case(hw);
+        out.push(ManagedCard {
+            hw: hw.to_owned(),
+            name,
+            blocked: is_blocked,
+            active,
+            present: true,
+        });
+    }
+    for hw in blocked {
+        if !out.iter().any(|existing| existing.hw.eq_ignore_ascii_case(&hw)) {
+            let display = hw.trim_start_matches("PCI\\").to_owned();
+            out.push(ManagedCard {
+                hw,
+                name: display,
+                blocked: true,
+                active: false,
+                present: false,
+            });
+        }
+    }
+    out
+}
+
+fn should_show_allow_list(cards: &[ManagedCard]) -> bool {
+    cards.len() >= 2 || cards.iter().any(|c| c.blocked)
+}
+
+fn all_cards_blocked(found: bool, cards: &[ManagedCard]) -> bool {
+    !found && cards.iter().any(|c| c.blocked && c.present) && cards.iter().all(|c| c.blocked)
 }
 
 #[derive(Clone, Default)]
@@ -485,13 +626,20 @@ impl Ui {
         let card = frame["card"].as_str().unwrap_or_default();
         let found = !card.is_empty();
         let manual = frame["manualCard"].as_str().is_some_and(|s| !s.is_empty());
-        let show = !found || manual;
-        let status = if !found {
-            L::t("set.card.none")
-        } else if manual {
-            L::f("set.card.manual", &[&card])
+        let managed = managed_cards(&self.state.cards, frame);
+        let show_allow = should_show_allow_list(&managed);
+        let all_blocked = all_cards_blocked(found, &managed);
+        let show = (!found && !all_blocked) || manual;
+        let status = if found {
+            if manual {
+                L::f("set.card.manual", &[&card])
+            } else {
+                card.to_owned()
+            }
+        } else if all_blocked {
+            thai::wrap(cx, L::t("set.card.allBlocked"), 488., 12.)
         } else {
-            card.to_owned()
+            L::t("set.card.none")
         };
         let hint=thai::wrap(cx,L::t("set.card.hint"),488.,12.);
         let hint_h=forms::height(cx,&hint,488.);
@@ -515,43 +663,133 @@ impl Ui {
                 .child(self.combo(n + 2, 377., row_y[n], 144., cx));
             top += height + 14.;
         }
-        // Shift the full adapter section, including its manual pickers, as one unit.
+        // Shift the full adapter section, including allow-list and manual pickers, as one unit.
         let shift = top - 16. + 12.;
-        let combo_top=96.+hint_h;
-        let manual_h=combo_top+108.+if !self.state.card_message.is_empty() || frame.is_null() || self.state.cards["candidates"].as_array().is_some_and(Vec::is_empty){32.}else{0.};
-        let combo_top = combo_top + shift;
-        let mut d = div()
-            .relative()
-            .w_full()
-            .child(panel(16.,16.,520.,top-16.,8.,CARD))
-            .child(tuning)
-            .child(panel(
-                16.,
-                shift + 16.,
-                520.,
-                if show { manual_h } else { 84. },
-                8.,
-                CARD,
-            ))
-            .child(strong(txt(31., shift + 40., 316., L::t("set.card"), 13., INK)))
-            .child(
-                at(415., shift + 30., 106., 20.).flex().justify_end().child(
-                    label(
-                        L::t(if found {
-                            "set.card.detectedBadge"
-                        } else {
-                            "set.card.unrecognized"
-                        }),
+        let card_top = shift + 16.;
+        let mut card_body = div();
+        let status_h = if all_blocked {
+            forms::height(cx, &status, 488.)
+        } else {
+            18.
+        };
+        let mut cursor = if all_blocked {
+            card_body = card_body.child(forms::note(31., shift + 58., 488., status_h, status));
+            shift + 58. + status_h + 10.
+        } else {
+            card_body = card_body.child(txt(31., shift + 67., 490., status, 13., SUB));
+            shift + 84.
+        };
+
+        if show_allow {
+            let allow_hint = thai::wrap(cx, L::t("set.card.allowList.hint"), 488., 12.);
+            let allow_hint_h = forms::height(cx, &allow_hint, 488.);
+            card_body = card_body
+                .child(at(31., cursor + 4., 490., 1.).bg(rgb(EDGE)))
+                .child(strong(txt(
+                    31.,
+                    cursor + 24.,
+                    488.,
+                    L::t("set.card.allowList"),
+                    13.,
+                    INK,
+                )))
+                .child(forms::note(31., cursor + 38., 488., allow_hint_h, allow_hint));
+            cursor += 38. + allow_hint_h + 10.;
+
+            let pending = self.prefs.hardware.pending;
+            for (idx, item) in managed.iter().enumerate() {
+                let mut title_row = at(43., cursor + 7., 416., 20.)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .overflow_hidden()
+                    .child(strong(label(item.name.clone(), 12.5, INK).min_w_0().truncate()));
+                if item.active {
+                    title_row = title_row.child(
+                        label(L::t("set.card.activeBadge"), 10.5, GREEN)
+                            .rounded_full()
+                            .bg(rgb(0xdff6dd))
+                            .px(px(7.))
+                            .flex_shrink_0(),
+                    );
+                } else if item.blocked {
+                    title_row = title_row.child(
+                        label(L::t("set.card.blockedBadge"), 10.5, RED)
+                            .rounded_full()
+                            .bg(rgb(0xfde7e9))
+                            .px(px(7.))
+                            .flex_shrink_0(),
+                    );
+                    if !item.present {
+                        title_row = title_row.child(
+                            label(L::t("set.card.offlineBadge"), 10.5, SUB)
+                                .rounded_full()
+                                .bg(rgb(CARD))
+                                .px(px(7.))
+                                .flex_shrink_0(),
+                        );
+                    }
+                }
+                let info = div()
+                    .child(title_row)
+                    .child(txt(
+                        43.,
+                        cursor + 37.,
+                        416.,
+                        item.hw.trim_start_matches("PCI\\").to_owned(),
                         11.,
-                        if found { GREEN } else { SUB },
-                    )
-                    .rounded_full()
-                    .bg(rgb(if found { 0xdff6dd } else { BG }))
-                    .px(px(8.)),
-                ),
-            )
-            .child(txt(31., shift + 67., 490., status, 13., SUB));
-        if show {
+                        SUB,
+                    ))
+                    .when(item.blocked, |v| v.opacity(0.75));
+                let switch = pages::toggle(471., cursor + 16., !item.blocked, self.still);
+                let hw = item.hw.clone();
+                let next_blocked = !item.blocked;
+                card_body = card_body
+                    .child(panel(31., cursor, 490., 52., 6., BG))
+                    .child(info);
+                if pending || frame.is_null() {
+                    card_body = card_body.child(switch.opacity(0.5));
+                } else {
+                    card_body = card_body.child(click(switch, 80350 + idx, cx, move |s, _, cx| {
+                        if next_blocked
+                            && s.prefs
+                                .hardware
+                                .card
+                                .as_deref()
+                                .is_some_and(|c| c.eq_ignore_ascii_case(&hw))
+                        {
+                            s.prefs.hardware.card = None;
+                            s.prefs.hardware.model = None;
+                        }
+                        s.send_card(
+                            cx,
+                            json!({"do":"card-block","hw":hw,"blocked":next_blocked}),
+                        )
+                    }));
+                }
+                cursor += 60.;
+            }
+            if !show && !self.state.card_message.is_empty() {
+                card_body = card_body.child(txt(
+                    31.,
+                    cursor + 10.,
+                    490.,
+                    self.state.card_message.clone(),
+                    12.,
+                    SUB,
+                ));
+                cursor += 24.;
+            }
+            cursor += 8.;
+        }
+
+        let combo_top = if show {
+            if show_allow {
+                card_body = card_body.child(at(31., cursor, 490., 1.).bg(rgb(EDGE)));
+                cursor += 12.;
+            }
+            let manual_hint_y = cursor;
+            let ct = manual_hint_y + 12. + hint_h;
             let msg = if frame.is_null() {
                 L::t("status.noService")
             } else if !self.state.card_message.is_empty() {
@@ -564,12 +802,12 @@ impl Ui {
             } else {
                 String::new()
             };
-            d = d
-                .child(forms::note(32.,shift+84.,488.,hint_h,hint))
-                .child(self.combo(0,32.,combo_top,488.,cx))
-                .child(self.combo(1,32.,combo_top+36.,488.,cx))
+            card_body = card_body
+                .child(forms::note(32., manual_hint_y, 488., hint_h, hint))
+                .child(self.combo(0, 32., ct, 488., cx))
+                .child(self.combo(1, 32., ct + 36., 488., cx))
                 .child(click(
-                    button(32.,combo_top+76.,160.,32., L::t("set.card.apply"), true),
+                    button(32., ct + 76., 160., 32., L::t("set.card.apply"), true),
                     80301,
                     cx,
                     |s, _, cx| {
@@ -581,7 +819,7 @@ impl Ui {
                     },
                 ))
                 .child(click(
-                    button(200.,combo_top+76.,132.,32., L::t("set.card.auto"), false),
+                    button(200., ct + 76., 132., 32., L::t("set.card.auto"), false),
                     80302,
                     cx,
                     |s, _, cx| {
@@ -590,9 +828,42 @@ impl Ui {
                         s.send_card(cx, json!({"do":"card-manual","hw":"","model":""}))
                     },
                 ))
-                .child(txt(32.,combo_top+128.,488.,msg,12.,SUB));
-        }
-        let base=shift+if show{manual_h+28.}else{112.};
+                .child(txt(32., ct + 128., 488., msg.clone(), 12., SUB));
+            cursor = ct + 108. + if !msg.is_empty() { 44. } else { 16. };
+            ct
+        } else {
+            0.
+        };
+
+        let card_h = if !show_allow && !show {
+            84.
+        } else {
+            (cursor - card_top).max(84.)
+        };
+        let (badge_text, badge_fg, badge_bg) = if found {
+            (L::t("set.card.detectedBadge"), GREEN, 0xdff6dd)
+        } else if all_blocked {
+            (L::t("set.card.blockedBadge"), RED, 0xfde7e9)
+        } else {
+            (L::t("set.card.unrecognized"), SUB, BG)
+        };
+        let mut d = div()
+            .relative()
+            .w_full()
+            .child(panel(16., 16., 520., top - 16., 8., CARD))
+            .child(tuning)
+            .child(panel(16., card_top, 520., card_h, 8., CARD))
+            .child(strong(txt(31., shift + 40., 316., L::t("set.card"), 13., INK)))
+            .child(
+                at(415., shift + 30., 106., 20.).flex().justify_end().child(
+                    label(badge_text, 11., badge_fg)
+                        .rounded_full()
+                        .bg(rgb(badge_bg))
+                        .px(px(8.)),
+                ),
+            )
+            .child(card_body);
+        let base = card_top + card_h + 12.;
         let mut y = base + 43.;
         let mut controls = div().child(strong(txt(
             31.,

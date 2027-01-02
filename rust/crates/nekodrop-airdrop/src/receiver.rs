@@ -841,12 +841,12 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         let lease = match admission {
             Ok(Ok(lease)) => lease,
             Ok(Err(UploadFail::Http(status, why))) => {
-                incoming.failed(&acc, &why);
+                incoming.failed_http(&acc, status, &why);
                 let _ = reject(conn, "/Ask", status, &why).await;
                 return false;
             }
             _ => {
-                incoming.failed(&acc, "could not reserve disk space");
+                incoming.failed_as(&acc, "storage", "could not reserve disk space");
                 return false;
             }
         };
@@ -881,7 +881,7 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             Ok(stored)
         }).await;
         let Ok(Ok(stored)) = job else {
-            incoming.failed(&acc, "could not save shared item");
+            incoming.failed_as(&acc, "storage", "could not save shared item");
             let _ = reject(conn, "/Ask", 500, "could not save shared item").await;
             return false;
         };
@@ -916,7 +916,44 @@ fn announced_bytes(head: &Head) -> Option<u64> {
 
 enum UploadFail {
     Cancelled,
+    Read(io::Error),
     Http(u16, String),
+}
+
+impl UploadFail {
+    fn truncated(what: &'static str) -> Self {
+        Self::Read(io::Error::new(io::ErrorKind::UnexpectedEof, what))
+    }
+
+    // Preserve the wire response while distinguishing a broken connection
+    // from a malformed request, both of which can otherwise be HTTP 400.
+    fn report(self, incoming: &Incoming, acc: &Accepted) -> Option<(u16, String)> {
+        match self {
+            Self::Cancelled => {
+                incoming.failed_as(acc, "cancelled", "cancelled");
+                None
+            }
+            Self::Read(e) => {
+                let msg = e.to_string();
+                if e.kind() == io::ErrorKind::TimedOut {
+                    incoming.failed_http(acc, 408, &msg);
+                    return Some((408, msg));
+                }
+                let kind = match e.kind() {
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof => "connection",
+                    io::ErrorKind::InvalidData => "invalid",
+                    _ => "unknown",
+                };
+                incoming.failed_as(acc, kind, &msg);
+                Some((400, msg))
+            }
+            Self::Http(status, msg) => {
+                incoming.failed_http(acc, status, &msg);
+                Some((status, msg))
+            }
+        }
+    }
 }
 
 impl From<StoreError> for UploadFail {
@@ -1025,12 +1062,12 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let (lease, budget) = match prepared {
         Ok(Ok(result)) => result,
         Ok(Err(UploadFail::Http(st, msg))) => {
-            incoming.failed(&acc, &msg);
+            incoming.failed_http(&acc, st, &msg);
             let _ = reject(conn, "/Upload", st, &msg).await;
             return false;
         }
         _ => {
-            incoming.failed(&acc, "could not reserve disk space");
+            incoming.failed_as(&acc, "storage", "could not reserve disk space");
             return false;
         }
     };
@@ -1039,7 +1076,7 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let framing = match http::framing(head, budget.byte_limit) {
         Ok(f) => f,
         Err(e) => {
-            incoming.failed(&acc, &e.message);
+            incoming.failed_http(&acc, e.status, &e.message);
             let _ = reject(conn, "/Upload", e.status, &e.message).await;
             return false;
         }
@@ -1054,7 +1091,7 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     if head.header("Expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
         && (conn.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() || conn.flush().await.is_err())
     {
-        incoming.failed(&acc, "connection closed before upload");
+        incoming.failed_as(&acc, "connection", "connection closed before upload");
         return false;
     }
 
@@ -1069,16 +1106,13 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 
     let ended = match stream_res {
         Ok(e) => e,
-        Err(UploadFail::Cancelled) => {
+        Err(err) => {
             drop(extractor);
-            log::info!("upload {tid}: cancelled locally");
-            incoming.failed(&acc, "cancelled");
-            return false;
-        }
-        Err(UploadFail::Http(st, msg)) => {
-            drop(extractor);
-            incoming.failed(&acc, &msg);
-            let _ = reject(conn, "/Upload", st, &msg).await;
+            if let Some((st, msg)) = err.report(incoming, &acc) {
+                let _ = reject(conn, "/Upload", st, &msg).await;
+            } else {
+                log::info!("upload {tid}: cancelled locally");
+            }
             return false;
         }
     };
@@ -1086,13 +1120,17 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let received = rx_start.elapsed();
     let (bytes, stored) = match extractor.finish(incoming, &acc).await {
         Ok(s) => s,
-        Err(UploadFail::Cancelled) => {
-            incoming.failed(&acc, "cancelled");
+        // Missing final chunks are tolerated for whole archives. When EOF
+        // interrupted an incomplete one, retain the existing 422 response.
+        Err(UploadFail::Http(422, msg)) if !ended => {
+            incoming.failed_as(&acc, "connection", &msg);
+            let _ = reject(conn, "/Upload", 422, &msg).await;
             return false;
         }
-        Err(UploadFail::Http(st, msg)) => {
-            incoming.failed(&acc, &msg);
-            let _ = reject(conn, "/Upload", st, &msg).await;
+        Err(err) => {
+            if let Some((st, msg)) = err.report(incoming, &acc) {
+                let _ = reject(conn, "/Upload", st, &msg).await;
+            }
             return false;
         }
     };
@@ -1159,7 +1197,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 log::info!("upload {tid}: {transferred} bytes received, a complete archive with no end marker");
                                 return Ok(false);
                             }
-                            return Err(UploadFail::Http(400, "truncated request body".into()));
+                            return Err(UploadFail::truncated("truncated request body"));
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
@@ -1173,7 +1211,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 format!("upload {tid}: {}", stall_report(started, idle, transferred, Some(expected), &format!("the last {left} of {expected} bytes"), 0)),
                             ));
                         }
-                        Err(e) => return Err(UploadFail::Http(400, e.to_string())),
+                        Err(e) => return Err(UploadFail::Read(e)),
                     }
                 }
                 let take = (left as usize).min(conn.buffered().len());
@@ -1206,13 +1244,13 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     match read {
                         Ok(0) => {
                             if !conn.buffered().is_empty() {
-                                return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                                return Err(UploadFail::truncated("truncated chunk-size line"));
                             }
                             if wire_total > 0 {
                                 log::info!("chunked body ended without its closing chunk after {wire_total} bytes");
                                 return Ok(false);
                             }
-                            return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
+                            return Err(UploadFail::truncated("missing chunk-size line"));
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
@@ -1226,7 +1264,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 format!("upload {tid}: {}", stall_report(started, hdr_idle, transferred, None, "a chunk header", chunks)),
                             ));
                         }
-                        Err(e) => return Err(UploadFail::Http(400, e.to_string())),
+                        Err(e) => return Err(UploadFail::Read(e)),
                     }
                 };
                 transferred += line.len() as u64;
@@ -1234,12 +1272,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 let size = http::chunk_size(&line)?;
                 if size == 0 {
                     tokio::select! {
-                        r = conn.skip_trailers(READ_IDLE_TIMEOUT) => {
-                            if let Err(e) = r {
-                                let st = if e.kind() == io::ErrorKind::TimedOut { 408 } else { 400 };
-                                return Err(UploadFail::Http(st, e.to_string()));
-                            }
-                        }
+                        r = conn.skip_trailers(READ_IDLE_TIMEOUT) => r.map_err(UploadFail::Read)?,
                         _ = acc.abort.notified() => return Err(UploadFail::Cancelled),
                         _ = stop_rx.changed() => return Err(UploadFail::Cancelled),
                     }
@@ -1253,7 +1286,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 while left > 0 {
                     if conn.buffered().is_empty() {
                         match fill_or_abort(conn, READ_IDLE_TIMEOUT, acc, stop_rx).await {
-                            Ok(0) => return Err(UploadFail::Http(400, "truncated chunk data".into())),
+                            Ok(0) => return Err(UploadFail::truncated("truncated chunk data")),
                             Ok(_) => {}
                             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(UploadFail::Cancelled),
                             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -1262,7 +1295,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                     format!("upload {tid}: {}", stall_report(started, READ_IDLE_TIMEOUT, transferred, None, &format!("the last {left} of {size} bytes"), chunks)),
                                 ));
                             }
-                            Err(e) => return Err(UploadFail::Http(400, e.to_string())),
+                            Err(e) => return Err(UploadFail::Read(e)),
                         }
                     }
                     let take = (left as usize).min(conn.buffered().len());
@@ -1274,7 +1307,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     left -= take as u64;
                 }
                 tokio::select! {
-                    r = conn.chunk_end(READ_IDLE_TIMEOUT) => r?,
+                    r = conn.read_chunk_end(READ_IDLE_TIMEOUT) => r.map_err(UploadFail::Read)?,
                     _ = acc.abort.notified() => return Err(UploadFail::Cancelled),
                     _ = stop_rx.changed() => return Err(UploadFail::Cancelled),
                 }
@@ -1287,6 +1320,33 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_keeps_the_wire_status_and_classifies_without_matching_diagnostics() {
+        use serde_json::Value;
+        for (err, status, kind) in [
+            (UploadFail::Http(408, "body".into()), Some(408), "timeout"),
+            (UploadFail::Read(io::Error::new(io::ErrorKind::TimedOut, "trailers")), Some(408), "timeout"),
+            (UploadFail::Read(io::ErrorKind::ConnectionReset.into()), Some(400), "connection"),
+            (UploadFail::truncated("truncated request body"), Some(400), "connection"),
+            (UploadFail::truncated("truncated chunk data"), Some(400), "connection"),
+            (UploadFail::Http(400, "bad chunk".into()), Some(400), "invalid"),
+            (UploadFail::Http(413, "full".into()), Some(413), "limit"),
+            (UploadFail::Http(422, "invalid archive".into()), Some(422), "invalid"),
+            (UploadFail::Http(503, "slots".into()), Some(503), "busy"),
+            (UploadFail::Http(507, "request body read timed out".into()), Some(507), "storage"),
+            (UploadFail::Cancelled, None, "cancelled"),
+        ] {
+            let (inc, buf) = crate::engine::tests::incoming();
+            let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
+            assert_eq!(err.report(&inc, &acc).map(|r| r.0), status);
+            let log = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+            let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            assert_eq!(last["event"], "lost");
+            assert_eq!(last["failure_kind"], kind);
+            assert!(!inc.busy());
+        }
+    }
 
     #[test]
     fn shared_items_distinguish_captions_from_url_batches() {

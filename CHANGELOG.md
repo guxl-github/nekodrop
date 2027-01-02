@@ -1,8 +1,104 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.9.2`**（首个稳定基线为 `v0.1.22`）。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.9.4`**（首个稳定基线为 `v0.1.22`）。
 > - **Preview（预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 5 个非稳定版（预览版、测试版），稳定版从 v2.8.0 起保留（已撤回的版本除外），历史 Git Tag 全部保留。
+
+---
+
+## v3.9.7 (Preview / 预览版)
+
+### 中文
+
+- **悬浮窗增强拖动与暂存改为可选开关**：将 #929 的增强拖动检测、主窗口可见时弹出悬浮窗与悬浮窗内原地暂存改为「设置 → 常规 → 悬浮窗」下的默认关闭开关（`DragFloatEnhanced`），关闭时恢复原有默认行为，需要时可手动开启（#955）。
+- **MediaTek MT7925 适配 Apple N1 设备发现**：AirDrop 发现组播帧与短单播回复改用 Apple QoS 数据帧发送，改善 iPhone 17 Pro 等 Apple N1 设备无法发现 MT7925 电脑的问题。感谢 @3esmit（#943）。
+- **华为分享**：兼容 Mate 70 RS 等设备的单文件夹多文件传输请求（#952，#828）。
+- **小米互传**：公开接收时在暂存文件前自动创建目标目录。感谢 @ismailbuzdan（#953）。
+- **文档**：新增土耳其语 README 和网卡支持表标签。感谢 @umutozgur（#954）。
+
+### English
+
+- **Optional floating drop enhancement toggle**: Moved #929's fallback drag recovery, popping up over visible main windows, and in-card loose-drop staging behind an opt-in switch under **Settings → General → Floating drop window** (`DragFloatEnhanced`, off by default) so the previous default behavior remains intact when off (#955).
+- **MediaTek MT7925 discovery for Apple N1 devices**: Sends MT7925 AirDrop multicast discovery and short unicast replies as Apple QoS data frames so Apple N1 devices (such as iPhone 17 Pro) can discover MT7925 PCs. Thanks to @3esmit (#943).
+- **Huawei Share**: Compatible with single-folder multi-file requests from devices such as Mate 70 RS (#952, #828).
+- **Xiaomi Share**: Ensures the destination directory exists before staging files during public receiving. Thanks to @ismailbuzdan (#953).
+- **Documentation**: Added Turkish README and card-table labels. Thanks to @umutozgur (#954).
+
+---
+
+## v3.9.6 (Preview / 预览版)
+
+### 中文
+
+- **选择 AirDrop 可以使用的 Wi-Fi 网卡**：在设置中关掉想留给 Windows 的网卡。即使拔掉其他网卡，NekoDrop 也不会接管它。设置按硬件 ID 保存，具有相同硬件 ID 的网卡共用一个开关。感谢 @Futaoj（#946）。
+- **新增土耳其语**：客户端、安装程序和 Apple ID 安全密钥助手现已支持土耳其语。客户端的 1,136 条文案包含本次新增的 7 条网卡设置文案。感谢 @ismailbuzdan（#948）。
+
+### English
+
+- **Choose which Wi-Fi adapters AirDrop can use.** Switch off an adapter in Settings to reserve it for Windows. NekoDrop won't take it over even if you unplug the other adapters. Adapters with the same hardware ID share a switch. Thanks to @Futaoj (#946).
+- **Turkish is now available** in the client, installer and Apple ID security key helper. The 1,136 client strings include the seven new adapter settings strings. Thanks to @ismailbuzdan (#948).
+
+---
+
+## v3.9.5 (Preview / 预览版)
+
+### 中文
+
+- **Apple ID Plus**：针对部分用户在验证码出现前收到 `-20970` 的问题，设备注册和登录改用每台设备各自的稳定标识，登录请求也会注明插件名称和 ID。已登录用户不必退出。若仍报错，请在 [#900](https://github.com/zheznanohana/nekodrop/issues/900) 反馈版本、错误码和是否出现验证码，请勿附上账号或验证码。
+- **AirDrop 自动化测试**：修正接收事件丢失时可能误报空闲的问题，区分超时、连接中断和格式错误，避免将已保存的链接当作文件传输成功。感谢 @gavinzhangth（[#942](https://github.com/zheznanohana/nekodrop/pull/942)）。
+
+### English
+
+- **Apple ID Plus**: To address some `-20970` failures before the verification prompt, registration and sign-in now use a stable identifier per installation. Sign-in requests also identify the plugin by name and ID. No need to sign out. If the error persists, report the version, error code and whether you saw a verification prompt in [#900](https://github.com/zheznanohana/nekodrop/issues/900). Do not share account details or codes.
+- **AirDrop automation**: Dropped events no longer look like an idle receiver. Tests distinguish timeouts, disconnections and malformed uploads, and no longer mistake a saved link for a completed file transfer. Thanks to @gavinzhangth ([#942](https://github.com/zheznanohana/nekodrop/pull/942)).
+
+---
+
+## v3.9.4 (Stable / 稳定版)
+
+### 中文
+
+从 **v3.9.2 Stable** 升级：本版包含 v3.9.3 预览版的全部改动，以及下列修复。[查看全部提交](https://github.com/zheznanohana/nekodrop/compare/v3.9.2...v3.9.4)
+
+#### 与其他应用联动
+
+- **联动其他应用**：在「设置 → 常规」开启后，可查看请求连接的应用、核对程序路径，逐个开启、关闭或移除。默认关闭，联动后发送端无需为每次分享重复授权。
+- **从其他应用直接分享**：接入的 Windows 应用可以在自己的界面列出附近设备，发送文件或网页链接，跟踪进度并取消自己的传输。不需要开启 AI 助手或 MCP。开发者请看[本地 SDK 接入文档](https://github.com/zheznanohana/nekodrop/blob/v3.9.4/sdk/integration/README.zh-CN.md)。
+
+#### 界面与传输
+
+- **阿拉伯语字体**：自动字体改用自带阿拉伯字母的 Segoe UI。选择 Arabic Typesetting 这类字形偏小的字体时，阿拉伯文字会放大到接近 Segoe UI 的大小，宽度不超过原来的排版。会把单词拆散、把标签截断的等宽字体不再出现在阿拉伯语界面的字体列表里（[#908](https://github.com/zheznanohana/nekodrop/issues/908)，感谢 @exno3）。
+- **拖动文件**：修复拖动文件时悬浮窗有时不弹出，以及松手后暂存面板消失的问题（[#929](https://github.com/zheznanohana/nekodrop/pull/929)，感谢 @charleszhang309）。
+- **LocalSend 离线设备**：设备已经离线却仍留在列表里时，向它发送会把它移除，不再反复失败。接收端口被其他程序占用、只能发送时，也会清理过期设备（[#934](https://github.com/zheznanohana/nekodrop/issues/934)、[#937](https://github.com/zheznanohana/nekodrop/pull/937)，感谢 @CYQ2007）。
+- **AX211 上网和 AirDrop 同时用**：开启「多连接加速」后，由网卡固件协商上行聚合，不再逐帧发送；协商没有进展时自动退回原来的方式（[#940](https://github.com/zheznanohana/nekodrop/pull/940)，感谢 @jebhi）。
+- **AirDrop 相机图标**：收到 Ricoh GR III、GR IIIx、GR IV 等相机的传输请求时显示相机图标。内置 1,535 个相机名称和别名，在本机匹配，开启自动检查更新后可独立更新（[#932](https://github.com/zheznanohana/nekodrop/pull/932)）。
+
+#### 安装
+
+- **网卡固件下载**：国内镜像补上 Intel BE201、AC 9260、AC 9560、AC 8265、Qualcomm WCN7850 和 AIC8800DC 缺少的固件。上游拒绝访问时，安装程序可以从镜像下载。以后固件有新增或更新，镜像会自动同步（[#938](https://github.com/zheznanohana/nekodrop/issues/938)，感谢 @Aobing-code）。
+- **找不到 icacls.exe**：系统 PATH 缺少 System32 时也能正常设置目录权限，不再中断安装（[#935](https://github.com/zheznanohana/nekodrop/issues/935)、[#936](https://github.com/zheznanohana/nekodrop/pull/936)，感谢 @cyyip）。
+
+### English
+
+Upgrading from **v3.9.2 Stable**? This release includes everything in the v3.9.3 preview, plus the fixes below. [Compare all commits](https://github.com/zheznanohana/nekodrop/compare/v3.9.2...v3.9.4)
+
+#### Connect other apps
+
+- **Linked apps**: Turn this on in Settings → General to review each app that asks to connect, check its path, and allow, disable or forget it. Connections are off by default. Once linked, an app can share without repeated sender-side prompts.
+- **Share from another Windows app**: Linked apps can list nearby devices in their own window, send files or web links, follow progress and cancel their own transfers. No AI assistant or MCP required. Developers can start with the [local SDK guide](https://github.com/zheznanohana/nekodrop/blob/v3.9.4/sdk/integration/README.md).
+
+#### Interface and transfers
+
+- **Arabic fonts**: The automatic font is now Segoe UI, which has its own Arabic letters. With small faces such as Arabic Typesetting, Arabic text is enlarged to about the size of Segoe UI without taking more width than the layout allows. Fixed-width fonts that split words and cut off labels no longer appear in the font list when the interface is in Arabic ([#908](https://github.com/zheznanohana/nekodrop/issues/908), thanks @exno3).
+- **Dragging files**: Fixed the floating window sometimes not appearing while dragging, and the staging panel disappearing after the drop ([#929](https://github.com/zheznanohana/nekodrop/pull/929), thanks @charleszhang309).
+- **Offline LocalSend devices**: A device that is already offline but still shown in the list is now removed when you send to it, instead of staying there to fail again. Stale devices are also cleared when another app holds the receiving port and nekodrop can only send ([#934](https://github.com/zheznanohana/nekodrop/issues/934), [#937](https://github.com/zheznanohana/nekodrop/pull/937), thanks @CYQ2007).
+- **AX211 in Concurrent mode**: With data-plane acceleration turned on, the card's firmware now negotiates upload aggregation instead of sending frames one at a time. If that makes no progress, it falls back to the previous method ([#940](https://github.com/zheznanohana/nekodrop/pull/940), thanks @jebhi).
+- **AirDrop camera icons**: Requests from cameras such as the Ricoh GR III, GR IIIx and GR IV show a camera icon. The 1,535 built-in names and aliases are matched on this PC and can update on their own when automatic update checks are on ([#932](https://github.com/zheznanohana/nekodrop/pull/932)).
+
+#### Installation
+
+- **Wi-Fi firmware downloads**: The mirror in China now has the missing firmware for Intel BE201, AC 9260, AC 9560, AC 8265, Qualcomm WCN7850 and AIC8800DC, so setup can use it when the upstream site refuses the download. New and updated firmware is now mirrored automatically ([#938](https://github.com/zheznanohana/nekodrop/issues/938), thanks @Aobing-code).
+- **icacls.exe not found**: Setup no longer stops when System32 is missing from PATH ([#935](https://github.com/zheznanohana/nekodrop/issues/935), [#936](https://github.com/zheznanohana/nekodrop/pull/936), thanks @cyyip).
 
 ---
 

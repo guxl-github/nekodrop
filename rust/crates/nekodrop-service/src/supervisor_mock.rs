@@ -57,9 +57,15 @@ struct Sim {
     wired: bool,
     ipv6_repair: Option<crate::awdl_ipv6::Ipv6>,
     last_launch: Option<RadioLaunch>,
+    blocked: Vec<String>,
+    unplugged: HashSet<String>,
+    stuck_proxy_hw: Option<String>,
+    bound_proxy_cards: Vec<String>,
+    bound_vendor_cards: Vec<String>,
 }
 pub struct MockHardwareBackend {
     profile: AdapterProfile,
+    profiles: Vec<AdapterProfile>,
     sim: Mutex<Sim>,
 }
 impl MockHardwareBackend {
@@ -73,8 +79,43 @@ impl MockHardwareBackend {
     }
     pub fn with_profile(profile: AdapterProfile) -> Self {
         Self {
+            profiles: vec![profile.clone()],
             profile,
             sim: Default::default(),
+        }
+    }
+    pub fn with_profiles(profiles: Vec<AdapterProfile>) -> Self {
+        let profile = profiles[0].clone();
+        Self {
+            profile,
+            profiles,
+            sim: Default::default(),
+        }
+    }
+    fn card_info(&self, p: &AdapterProfile, proxy: bool) -> CardInfo {
+        let instance_id = if self.profiles.len() > 1 {
+            format!(r"{}\MOCK", p.hardware_id())
+        } else {
+            "PCI\\mock".into()
+        };
+        CardInfo {
+            instance_id,
+            hardware_id: p.hardware_id(),
+            profile: p.clone(),
+            service: if proxy {
+                p.proxy_service.clone()
+            } else {
+                "vendor".into()
+            },
+            inf_path: if proxy { "proxy.inf" } else { "vendor.inf" }.into(),
+            provider: if proxy && p.bus == crate::card_catalog::RadioBusKind::Usb {
+                p.proxy_provider.clone()
+            } else {
+                "vendor".into()
+            },
+            network_interface_id: Some(Uuid::nil()),
+            problem: 0,
+            started: true,
         }
     }
     fn state(&self) -> std::sync::MutexGuard<'_, Sim> {
@@ -160,7 +201,7 @@ impl HardwareBackend for MockHardwareBackend {
         self.state().saved_config = Some(cfg.clone());
         Ok(())
     }
-    fn find(&self, _: Option<&str>) -> Option<CardInfo> {
+    fn find(&self, instance: Option<&str>) -> Option<CardInfo> {
         self.record("find");
         let on_find = self.state().on_find.take();
         if let Some(on_find) = on_find {
@@ -169,7 +210,39 @@ impl HardwareBackend for MockHardwareBackend {
         if self.state().no_card {
             return None;
         }
-        let (proxy, failed, instance_id, native_inf, provider, profile) = {
+        if self.profiles.len() > 1 {
+            let m = self.state();
+            let proxy = m.proxy;
+            if let Some(target) = instance {
+                for p in &self.profiles {
+                    let p_proxy = proxy
+                        || m.stuck_proxy_hw
+                            .as_deref()
+                            .is_some_and(|hw| hw.eq_ignore_ascii_case(&p.hardware_id()));
+                    let info = self.card_info(p, p_proxy);
+                    if info.instance_id.eq_ignore_ascii_case(target) {
+                        return Some(info);
+                    }
+                }
+                return None;
+            }
+            for p in &self.profiles {
+                let hw = p.hardware_id();
+                if m.unplugged.contains(&hw) {
+                    continue;
+                }
+                if card::matches_blocked_list(&hw, &m.blocked) {
+                    continue;
+                }
+                let p_proxy = proxy
+                    || m.stuck_proxy_hw
+                        .as_deref()
+                        .is_some_and(|stuck| stuck.eq_ignore_ascii_case(&hw));
+                return Some(self.card_info(p, p_proxy));
+            }
+            return None;
+        }
+        let (proxy, failed, instance_id, native_inf, provider, profile, is_blocked) = {
             let m = self.state();
             let inst = m.instance_id.clone().unwrap_or_else(|| "PCI\\mock".into());
             let prof = m
@@ -177,6 +250,9 @@ impl HardwareBackend for MockHardwareBackend {
                 .get(&inst)
                 .cloned()
                 .unwrap_or_else(|| self.profile.clone());
+            let blocked = instance.is_none()
+                && (card::matches_blocked_list(&inst, &m.blocked)
+                    || card::matches_blocked_list(&prof.hardware_id(), &m.blocked));
             (
                 m.proxy,
                 !m.proxy && m.code10 > 0,
@@ -184,8 +260,12 @@ impl HardwareBackend for MockHardwareBackend {
                 m.native_inf.clone().unwrap_or_else(|| "vendor.inf".into()),
                 m.native_provider.clone().unwrap_or_else(|| "vendor".into()),
                 prof,
+                blocked,
             )
         };
+        if is_blocked {
+            return None;
+        }
         Some(CardInfo {
             instance_id,
             hardware_id: profile.hardware_id(),
@@ -202,13 +282,30 @@ impl HardwareBackend for MockHardwareBackend {
             started: !failed,
         })
     }
+    fn find_stuck_proxy(&self) -> Option<CardInfo> {
+        let m = self.state();
+        let hw = m.stuck_proxy_hw.as_deref()?;
+        self.profiles
+            .iter()
+            .find(|p| p.hardware_id().eq_ignore_ascii_case(hw))
+            .map(|p| self.card_info(p, true))
+    }
     fn candidates(&self) -> Vec<CardCandidate> {
         self.record("candidates");
-        vec![CardCandidate {
-            hardware_id: self.profile.hardware_id(),
-            name: "mock".into(),
-            recognized: true,
-        }]
+        let m = self.state();
+        self.profiles
+            .iter()
+            .filter(|p| !m.unplugged.contains(&p.hardware_id()))
+            .map(|p| CardCandidate {
+                hardware_id: p.hardware_id(),
+                name: if self.profiles.len() > 1 {
+                    p.family_name.clone()
+                } else {
+                    "mock".into()
+                },
+                recognized: true,
+            })
+            .collect()
     }
     fn manual(&self, hardware: &str, _: &str) {
         self.record("manual");
@@ -236,6 +333,13 @@ impl HardwareBackend for MockHardwareBackend {
             return Category::Confirming;
         }
         if private { Category::Private } else { Category::Public }
+    }
+    fn blocked(&self, hw: &[String]) {
+        self.record("blocked");
+        self.state().blocked = hw
+            .iter()
+            .map(|id| card::normalize_hardware_id(id))
+            .collect();
     }
     fn native(&self, _: &CardInfo) -> Native {
         self.record("current");
@@ -269,7 +373,7 @@ impl HardwareBackend for MockHardwareBackend {
         self.record("save-wake");
         Ok(())
     }
-    fn bind_proxy(&self, _: &CardInfo) -> Result<()> {
+    fn bind_proxy(&self, c: &CardInfo) -> Result<()> {
         self.record("proxy");
         let on_bind = self.state().on_bind.take();
         if let Some(on_bind) = on_bind { on_bind(); }
@@ -281,6 +385,7 @@ impl HardwareBackend for MockHardwareBackend {
             m.proxy |= m.proxy_changes_owner_on_failure;
             return Err("proxy failed".into());
         }
+        m.bound_proxy_cards.push(c.hardware_id.clone());
         m.proxy = true;
         Ok(())
     }
@@ -289,11 +394,18 @@ impl HardwareBackend for MockHardwareBackend {
         if let Some(on_firmware) = on_firmware { on_firmware(); }
         Ok(())
     }
-    fn bind_vendor(&self, _: &CardInfo, _: &str) -> Result<()> {
+    fn bind_vendor(&self, c: &CardInfo, _: &str) -> Result<()> {
         self.record("vendor");
         let mut m = self.state();
         if std::mem::take(&mut m.busy) {
             return Err("driver bind pending".into());
+        }
+        m.bound_vendor_cards.push(c.hardware_id.clone());
+        if m.stuck_proxy_hw
+            .as_deref()
+            .is_some_and(|hw| hw.eq_ignore_ascii_case(&c.hardware_id))
+        {
+            m.stuck_proxy_hw = None;
         }
         m.proxy = false;
         if m.code10 > 0 && !m.bind_succeeds_but_stopped {
@@ -1972,7 +2084,7 @@ fn control_contract() {
     let snapshot = s.snapshot();
     assert_eq!(snapshot["channelWidth"], 0);
     assert_eq!(snapshot["supportedWidths"], json!([20, 40, 80]));
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback concurrentSupported networks known";
+    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel blockedCards wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback concurrentSupported networks known";
     assert_eq!(snapshot["keepBleBeaconDuringTransfer"], false);
     assert_eq!(
         snapshot.as_object().unwrap().len(),
@@ -4162,6 +4274,182 @@ fn mediatek_default_5ghz_and_auto_wifi_failure_stop() {
     assert!(s_w.snapshot()["stationTapId"].is_null());
 }
 
+#[cfg_attr(test, test)]
+fn blocked_cards_prevent_takeover_and_fallback() {
+    let mt7925 = builtin_profiles()
+        .into_iter()
+        .find(|p| p.vendor_id == "14C3" && p.device_id == "7925")
+        .unwrap();
+    let usb = builtin_profiles()
+        .into_iter()
+        .find(|p| p.bus == crate::card_catalog::RadioBusKind::Usb)
+        .unwrap();
+    let mt_hw = mt7925.hardware_id();
+    let usb_hw = usb.hardware_id();
+
+    let h = Arc::new(MockHardwareBackend::with_profiles(vec![
+        mt7925.clone(),
+        usb.clone(),
+    ]));
+    let s = Supervisor::with_backend(
+        ServiceConfig::default(),
+        &RadioPluginHost::default(),
+        h.clone(),
+    );
+    let t = Instant::now();
+    // 1. Boot with both cards unblocked: picks MT7925 first.
+    boot(&s, &h, t);
+    assert_eq!(s.snapshot()["hardwareId"], mt_hw);
+    assert_eq!(h.state().bound_proxy_cards, vec![mt_hw.clone()]);
+
+    for hw in ["PCI", "USB", r"PCI\VEN_14C3", r"USB\VID_0BDA&PID_123", r"PCI\VEN_14C3&DEV_7925\X"] {
+        let reply = s.dispatch(
+            1,
+            &json!({"do":"card-block","hw":hw,"blocked":true,"requestId":17}),
+            t,
+        );
+        assert_eq!(reply[0], json!({"event":"card-block","error":"invalid hardware ID","requestId":17}));
+        assert_eq!(s.snapshot()["blockedCards"], json!([]));
+    }
+    // 2. Block MT7925 while it is actively taken over: hands MT7925 back to Windows
+    //    and switches over to the remaining unblocked USB adapter.
+    let reply = s.dispatch(1, &json!({"do":"card-block","hw":mt_hw,"blocked":true}), t);
+    assert_eq!(reply[0], json!({"event":"card-block","error":""}));
+    assert_eq!(s.snapshot()["blockedCards"], json!([mt_hw]));
+    // First tick runs hand_back (returns MT7925 and queues resume on USB); second tick launches USB.
+    s.tick(t + sec(1));
+    s.tick(t + sec(2));
+    assert_eq!(s.snapshot()["hardwareId"], usb_hw);
+    assert_eq!(h.state().bound_vendor_cards, vec![mt_hw.clone()]);
+    assert_eq!(
+        h.state().bound_proxy_cards,
+        vec![mt_hw.clone(), usb_hw.clone()]
+    );
+
+    // 3. Reject manual selection of a blocked card.
+    let blocked_manual = s.dispatch(
+        1,
+        &json!({"do":"card-manual","hw":mt_hw,"model":"mt7925"}),
+        t + sec(2),
+    );
+    assert_eq!(blocked_manual[0]["error"], "this card is blocked");
+
+    // 4. Blocking the remaining active card hands it back and leaves no active card
+    //    without falling back to the blocked MT7925.
+    let reply = s.dispatch(
+        1,
+        &json!({"do":"card-block","hw":usb_hw,"blocked":true}),
+        t + sec(3),
+    );
+    assert_eq!(reply[0], json!({"event":"card-block","error":""}));
+    s.tick(t + sec(4));
+    s.tick(t + sec(5));
+    let snap = s.snapshot();
+    assert_eq!(snap["card"], "");
+    assert!(snap["hardwareId"].is_null());
+    assert_eq!(snap["radio"], "off");
+    assert_eq!(
+        h.state().bound_proxy_cards,
+        vec![mt_hw.clone(), usb_hw.clone()]
+    );
+
+    // 5. Booting when MT7925 is blocked and USB is unplugged NEVER takes over MT7925.
+    let h2 = Arc::new(MockHardwareBackend::with_profiles(vec![
+        mt7925.clone(),
+        usb.clone(),
+    ]));
+    h2.state().unplugged.insert(usb_hw.clone());
+    let s2 = Supervisor::with_backend(
+        ServiceConfig {
+            blocked_cards: vec![mt_hw.clone()],
+            ..Default::default()
+        },
+        &RadioPluginHost::default(),
+        h2.clone(),
+    );
+    s2.boot();
+    s2.tick(t);
+    assert!(s2.snapshot()["hardwareId"].is_null());
+    assert_eq!(s2.snapshot()["card"], "");
+    assert!(h2.state().bound_proxy_cards.is_empty());
+
+    // 6. Unblocking MT7925 lets the supervisor rediscover and start it cleanly.
+    let reply = s2.dispatch(
+        1,
+        &json!({"do":"card-block","hw":mt_hw,"blocked":false}),
+        t + sec(1),
+    );
+    assert_eq!(reply[0], json!({"event":"card-block","error":""}));
+    s2.tick(t + sec(2));
+    assert_eq!(s2.snapshot()["hardwareId"], mt_hw);
+    assert_eq!(h2.state().bound_proxy_cards, vec![mt_hw.clone()]);
+
+    // 7. Blocking a card that was also set as manualCard clears manualCard/manualModel.
+    let reply = s2.dispatch(
+        1,
+        &json!({"do":"card-manual","hw":mt_hw,"model":"mt7925"}),
+        t + sec(3),
+    );
+    assert_eq!(reply[0]["error"], "");
+    assert_eq!(s2.snapshot()["manualCard"], mt_hw);
+    let reply = s2.dispatch(
+        1,
+        &json!({"do":"card-block","hw":mt_hw,"blocked":true}),
+        t + sec(4),
+    );
+    assert_eq!(reply[0]["error"], "");
+    assert_eq!(s2.snapshot()["manualCard"], "");
+    assert_eq!(s2.snapshot()["manualModel"], "");
+    s2.tick(t + sec(5));
+    assert_eq!(s2.snapshot()["card"], "");
+    assert!(s2.snapshot()["hardwareId"].is_null());
+    assert_eq!(s2.snapshot()["radio"], "off");
+    assert_eq!(h2.state().bound_vendor_cards, vec![mt_hw.clone()]);
+
+    // 8a. Startup recovery: a blocked card still stranded on our proxy driver
+    //     from a prior crash is handed back to Windows on boot, then Dedicated
+    //     mode resumes on the remaining unblocked USB adapter.
+    let h3 = Arc::new(MockHardwareBackend::with_profiles(vec![
+        mt7925.clone(),
+        usb.clone(),
+    ]));
+    h3.state().stuck_proxy_hw = Some(mt_hw.clone());
+    let s3 = Supervisor::with_backend(
+        ServiceConfig {
+            mode: NetMode::Dedicated,
+            blocked_cards: vec![mt_hw.clone()],
+            ..Default::default()
+        },
+        &RadioPluginHost::default(),
+        h3.clone(),
+    );
+    s3.boot();
+    s3.tick(t);
+    s3.tick(t + sec(1));
+    assert_eq!(h3.state().bound_vendor_cards, vec![mt_hw.clone()]);
+    assert_eq!(h3.state().bound_proxy_cards, vec![usb_hw.clone()]);
+    assert_eq!(s3.snapshot()["hardwareId"], usb_hw);
+
+    // 8b. Give-back / shutdown without boot still returns a stranded blocked card.
+    let h4 = Arc::new(MockHardwareBackend::with_profiles(vec![
+        mt7925.clone(),
+        usb.clone(),
+    ]));
+    h4.state().stuck_proxy_hw = Some(mt_hw.clone());
+    h4.state().blocked = vec![mt_hw.clone()];
+    let s4 = Supervisor::with_backend(
+        ServiceConfig {
+            blocked_cards: vec![mt_hw.clone()],
+            ..Default::default()
+        },
+        &RadioPluginHost::default(),
+        h4.clone(),
+    );
+    s4.shutdown();
+    assert_eq!(h4.state().bound_vendor_cards, vec![mt_hw]);
+    assert!(h4.state().bound_proxy_cards.is_empty());
+}
+
 pub fn selftest() {
     sleep_resumes_the_active_manual_network_without_enabling_auto_connect();
     mtk_suspend_stops_dma_before_sleep_and_restores_before_launch();
@@ -4184,6 +4472,7 @@ pub fn selftest() {
     qca_wcn7850_concurrent_mode_joins_wifi_and_skips_mac_rotation();
     mt7925_skips_auto_scans_without_auto_connect_networks();
     mt7925_background_scan_uses_scan_bg_and_backs_off_after_airdrop_yield();
+    blocked_cards_prevent_takeover_and_fallback();
     ax201_sof_7a70_adaptive_width();
     qca_wcn7850_board_guard_and_multi_adapter_isolation();
     hold_radio_blocks_ondemand_wake_until_released_or_disconnected();

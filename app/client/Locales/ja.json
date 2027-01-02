@@ -595,6 +595,13 @@
   "set.card.nolist": "Intel、Realtek、MediaTek ネットワークカードが見つかりません。",
   "set.card.recognized": "発見",
   "set.card.unrecognized": "未発見",
+  "set.card.allowList": "AirDrop に許可する Wi-Fi カード",
+  "set.card.allowList.hint": "オフにしたカードはブロックされます。他のカードを抜いても NekoDrop はそのカードを使用しません。",
+  "set.card.activeBadge": "使用中",
+  "set.card.blockedBadge": "ブロック済み",
+  "set.card.offlineBadge": "未接続",
+  "set.card.allBlocked": "検出されたすべての Wi-Fi カードがブロックされています。AirDrop を使うには下のスイッチをオンにしてください。",
+  "set.card.blockedError": "このカードはブロックされています。先に上で許可してください",
   "set.experimental": "実験",
   "set.optionsUnsupported": "グレー表示の項目は、オンでもオフでも、このネットワークカードには効果がありません。",
   "set.channelWidth": "AirDrop の 5 GHz チャネル幅",
@@ -1127,5 +1134,7 @@
   "mode.dedicated": "AirDrop だけを使う",
   "mode.dedicated.short": "AirDrop だけを使う",
   "mode.dedicated.hint": "このカードは Wi-Fi に接続しません。有線か別のカードをお使いください",
-  "wifi.dedicatedMode": "現在は「AirDrop だけを使う」モードのため、このカードは Wi-Fi に接続しません。このカードでネットを使うには、設定で「Wi-Fi と AirDrop を同時利用」または「共有するときだけ AirDrop」を選んでください。"
+  "wifi.dedicatedMode": "現在は「AirDrop だけを使う」モードのため、このカードは Wi-Fi に接続しません。このカードでネットを使うには、設定で「Wi-Fi と AirDrop を同時利用」または「共有するときだけ AirDrop」を選んでください。",
+  "set.dragFloatEnhanced": "フローティングウィンドウのドラッグ検出と一時保管を強化",
+  "set.dragFloatEnhancedHint": "検出漏れしたドラッグを補完し、メインウィンドウ表示中でもフローティングバーを表示します。ドロップしたファイルは送信ウィンドウを開かずカード内に一時保管します。オフにすると既定の動作に戻ります。"
 }

@@ -584,6 +584,9 @@ export interface RadioCardDto {
   backend: string;
   supported: boolean;
   selected: boolean;
+  blocked?: boolean;
+  active?: boolean;
+  present?: boolean;
   concurrent: boolean;
   status: string;
 }

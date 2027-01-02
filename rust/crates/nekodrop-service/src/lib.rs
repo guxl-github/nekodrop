@@ -57,7 +57,8 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\nekodrop"))
 }
 
-fn apply_manual_card(cfg: &ServiceConfig) {
+fn apply_card_prefs(cfg: &ServiceConfig) {
+    card::set_blocked_cards(&cfg.blocked_cards);
     card::set_manual_selection(cfg.manual_card.clone(), cfg.manual_model.clone());
 }
 
@@ -72,8 +73,11 @@ fn load_system_radio_plugins(cfg: &ServiceConfig) -> RadioPluginHost {
 
 fn run_give_back() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
-    apply_manual_card(&cfg);
+    apply_card_prefs(&cfg);
     let plugins = load_system_radio_plugins(&cfg);
+    #[cfg(windows)]
+    let stuck_id =
+        card::find_proxy_bound_with_plugins(&plugins.all_profiles()).map(|c| c.instance_id);
     let sup = Supervisor::new(cfg, &plugins);
     sup.shutdown();
     if sup.state() == supervisor::RadioState::Error {
@@ -81,11 +85,13 @@ fn run_give_back() -> ExitCode {
         return ExitCode::FAILURE;
     }
     #[cfg(windows)]
-    if let Some(c) = card::find(None) {
-        if let Some(wlan_id) = c.network_interface_id {
+    if let Some(id) = stuck_id {
+        // Resolve the exact PnP instance after hand-back. A catalog search can
+        // miss a manual/plugin adapter or pick an unrelated second card.
+        if let Some(wlan_id) = card::network_interface_id(&id) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let _ =
-                wlan_backup::restore(&default_data_dir(), wlan_id, &c.instance_id, None, &|| {
+                wlan_backup::restore(&default_data_dir(), wlan_id, &id, None, &|| {
                     std::time::Instant::now() >= deadline
                 });
         }
@@ -95,7 +101,7 @@ fn run_give_back() -> ExitCode {
 
 fn run_status() -> ExitCode {
     let cfg = ServiceConfig::load(&default_config_path());
-    apply_manual_card(&cfg);
+    apply_card_prefs(&cfg);
     match tap_net::station_tap_find(cfg.station_tap_id) {
         None => println!("station TAP: no nekodrop TAP-Windows adapter found"),
         Some(tap) => println!(

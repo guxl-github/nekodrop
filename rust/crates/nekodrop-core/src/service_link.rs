@@ -230,7 +230,7 @@ impl ServiceLink {
         self.state_rx.clone()
     }
 
-    /// Subscribes to non-`state` pipe events (`cards`, `card-manual`, `wifi-connect`, `client-quit`, `log`).
+    /// Subscribes to non-`state` pipe events (`cards`, `card-manual`, `card-block`, `wifi-connect`, `client-quit`, `log`).
     pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
         self.events_tx.subscribe()
     }
@@ -355,6 +355,47 @@ impl ServiceLink {
             "model": model,
         }))
         .await
+    }
+
+    /// A queued command is not an acknowledgement. Await both the matching
+    /// reply and the state that the settings bundle will actually read.
+    pub async fn card_block(&self, hardware_id: &str, blocked: bool) -> Result<(), String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut events = self.subscribe_events();
+        let mut state = self.subscribe_state();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if !self.send_command(json!({
+                "do": service_protocol::commands::CARD_BLOCK,
+                "hw": hardware_id,
+                "blocked": blocked,
+                "requestId": id,
+            })).await {
+                return Err("service disconnected".to_owned());
+            }
+            loop {
+                let reply = events.recv().await.map_err(|e| e.to_string())?;
+                if reply["event"] != service_protocol::events::CARD_BLOCK
+                    || reply["requestId"].as_u64() != Some(id)
+                {
+                    continue;
+                }
+                let error = reply["error"].as_str().unwrap_or("missing card-block result");
+                if !error.is_empty() {
+                    return Err(error.to_owned());
+                }
+                break;
+            }
+            state.wait_for(|snapshot| {
+                snapshot.as_ref().and_then(|v| v["blockedCards"].as_array()).is_some_and(|ids| {
+                    ids.iter().filter_map(Value::as_str)
+                        .any(|hw| hw.eq_ignore_ascii_case(hardware_id.trim())) == blocked
+                })
+            }).await.map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| "Timed out confirming Wi-Fi card settings".to_owned())?
     }
 
     pub async fn wifi_scan(&self) -> bool {

@@ -240,11 +240,17 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn find(&self, id: Option<&str>) -> Option<CardInfo> {
         card::find_with_plugins(id, &self.plugins)
     }
+    fn find_stuck_proxy(&self) -> Option<CardInfo> {
+        card::find_proxy_bound_with_plugins(&self.plugins)
+    }
     fn candidates(&self) -> Vec<CardCandidate> {
-        card::candidates()
+        card::candidates_with_plugins(&self.plugins)
     }
     fn manual(&self, hw: &str, model: &str) {
         card::set_manual_selection(hw, model)
+    }
+    fn blocked(&self, hw: &[String]) {
+        card::set_blocked_cards(hw)
     }
     fn native_private(&self, id: Uuid, net: &WlanNetwork) -> bool {
         use crate::network_category::{profile, Category};

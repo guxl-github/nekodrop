@@ -145,6 +145,7 @@ pub struct Snapshot {
     pub hub: usize,
     pub tray: usize,
     pub float_dock: String,
+    pub drag_float_enhanced: bool,
     pub client_info: String,
     pub user_agent: String,
     pub wifi: Value,
@@ -439,6 +440,7 @@ pub fn startup_appearance() -> Snapshot {
         if let Ok(settings) = nekodrop_core::persistence::SettingsRepository(paths.settings.clone()).load() {
             snapshot.apply_appearance(&settings);
             snapshot.quit_on_home_close = settings.quit_on_home_close;
+            snapshot.drag_float_enhanced = settings.drag_float_enhanced;
         }
         if load_enabled_modules(&paths.plugins.with_file_name("modules.json")).has(Modules::THEMES) {
             snapshot.themes = Arc::new(skins::discover(&paths.settings.with_file_name("themes")));
@@ -1340,6 +1342,7 @@ async fn run(
             if s.mcp.enabled {
                 access.observe(v);
                 access.record_test_event(v);
+                access.poll_test_read(Some(v), !tr.finished(), &events);
             }
         }
         let mut heartbeat = false;
@@ -1766,7 +1769,7 @@ async fn run(
                     }
                     Action::Clear => {tr.cancel_defaults();d.staged.lock().unwrap().clear()},
                     Action::Service(v) => {
-                        if v["do"]=="card-manual"||v["do"]=="cards"{s.card_message.clear();}
+                        if v["do"]=="card-manual"||v["do"]=="card-block"||v["do"]=="cards"{s.card_message.clear();}
                         #[cfg(test)]
                         if fixture.is_some() {
                             if v["do"]=="cards"{
@@ -1775,6 +1778,7 @@ async fn run(
                                 }
                             }
                             if v["do"]=="card-manual"{s.card_message=L::t(if v["model"]=="wrong"{"set.card.mismatch"}else{"set.card.applied"});}
+                            if v["do"]=="card-block"{s.card_message=L::t("set.card.applied");}
                             let mut safe = v.clone();
                             if let Some(password) = safe.as_object_mut().unwrap().remove("password")
                             {
@@ -2013,13 +2017,23 @@ async fn run(
                         dirty = true
                     }
                     "service.card-manual" => {
-                        s.card_message = L::t(
-                            if v["data"]["error"].as_str().unwrap_or_default().is_empty() {
-                                "set.card.applied"
-                            } else {
-                                "set.card.mismatch"
-                            },
-                        );
+                        let err = v["data"]["error"].as_str().unwrap_or_default();
+                        s.card_message = L::t(if err.is_empty() {
+                            "set.card.applied"
+                        } else if err.contains("blocked") {
+                            "set.card.blockedError"
+                        } else {
+                            "set.card.mismatch"
+                        });
+                        dirty = true
+                    }
+                    "service.card-block" => {
+                        let err = v["data"]["error"].as_str().unwrap_or_default();
+                        s.card_message = if err.is_empty() {
+                            L::t("set.card.applied")
+                        } else {
+                            err.to_owned()
+                        };
                         dirty = true
                     }
                     "service.wifi-connect" => {
@@ -2038,6 +2052,7 @@ async fn run(
                 }
             },
             Input::Tick => {
+                access.poll_test_read(None, !tr.finished(), &events);
                 race.poll(&d,&s);
                 counter += 1;
                 if s.download.as_ref().is_some_and(|d| d.settled(std::time::Instant::now())) {
@@ -2217,6 +2232,7 @@ async fn run(
                     };
                     s.tray = usize::from(settings.tray_icon == "mono");
                     s.float_dock = settings.drag_float_dock.clone();
+                    s.drag_float_enhanced = settings.drag_float_enhanced;
                     s.client_info = settings.apple_id_client_info.clone();
                     s.user_agent = settings.apple_id_user_agent.clone();
                     s.name = settings.device_name.clone();

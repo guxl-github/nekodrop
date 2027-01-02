@@ -149,10 +149,64 @@
   background: var(--nd-success-bg);
 }
 
+.nd-set-badge.is-danger {
+  color: var(--nd-danger, #c42b1c);
+  background: var(--nd-danger-bg, rgba(196, 43, 28, 0.12));
+}
+
 .nd-set-badge.is-round {
   border-radius: 10px;
   padding: 2px 8px;
   font-weight: 500;
+}
+
+.nd-card-allow-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.nd-card-nic-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--nd-bg-subtle, rgba(127, 127, 127, 0.06));
+  border: 1px solid var(--nd-border);
+}
+
+.nd-card-nic-row.is-blocked .nd-card-nic-info {
+  opacity: 0.72;
+}
+
+.nd-card-nic-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.nd-card-nic-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nd-card-nic-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nd-card-nic-id {
+  font-size: 11px;
+  color: var(--nd-text-2);
+  font-family: Consolas, monospace;
+  margin-top: 2px;
 }
 
 .nd-set-buttons {

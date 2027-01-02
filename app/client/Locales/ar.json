@@ -663,6 +663,13 @@
   "set.card.nolist": "لم يتم العثور على بطاقة شبكة Intel أو Realtek أو MediaTek",
   "set.card.recognized": "مكتشفة",
   "set.card.unrecognized": "غير مكتشفة",
+  "set.card.allowList": "بطاقات Wi-Fi المسموح بها لـ AirDrop",
+  "set.card.allowList.hint": "أوقف تشغيل البطاقة لحظرها. لن يستولي NekoDrop عليها أبدًا، حتى لو تم فصل البطاقات الأخرى.",
+  "set.card.activeBadge": "نشطة",
+  "set.card.blockedBadge": "محظورة",
+  "set.card.offlineBadge": "غير متصلة",
+  "set.card.allBlocked": "جميع بطاقات Wi-Fi المكتشفة محظورة. أعد تشغيل أي مفتاح أدناه لاستخدام AirDrop.",
+  "set.card.blockedError": "هذه البطاقة محظورة؛ اسمح بها أعلاه أولاً",
   "set.experimental": "تجريبي",
   "set.optionsUnsupported": "الخيارات الرمادية لا تؤثر على هذه البطاقة، أياً كان إعدادها.",
   "set.channelWidth": "عرض قناة AirDrop على 5 GHz",
@@ -1127,5 +1134,7 @@
   "aid.plusContactKeySaveFailed": "تعذّر حفظ كلمة المرور الخاصة بالتطبيق",
   "mta.emptyTitle": "لا توجد وحدات مشاركة أو إعادة توجيه مثبّتة",
   "mta.emptyHint": "أضف OPPO Share أو MTA v1 أو Xiaomi Share أو LocalSend أو Quick Share أو Huawei Share أو «إعادة التوجيه» من الإضافات، ثم فعّل مفاتيحها هنا.",
-  "mta.openPlugins": "فتح الإضافات"
+  "mta.openPlugins": "فتح الإضافات",
+  "set.dragFloatEnhanced": "تحسين السحب العائم وتجهيز الملفات داخل البطاقة",
+  "set.dragFloatEnhancedHint": "يستعيد عمليات السحب الفائتة من المستكشف، ويعرض الشريط العائم حتى عند ظهور النافذة الرئيسية، ويبقي الملفات المسقطة على البطاقة العائمة بدلاً من فتح نافذة الإرسال. أوقفه للعودة إلى السلوك الافتراضي."
 }

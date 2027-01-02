@@ -44,6 +44,7 @@ pub(super) struct Access {
     evicted: Option<u64>,
     samples: std::collections::VecDeque<Value>,
     test_events: Option<test_events::Journal>,
+    test_read: Option<test_events::PendingRead>,
     trial_requested: bool,
     pub(super) buffers: buffers::Buffers,
 }
@@ -133,7 +134,7 @@ impl Access {
     }
     pub(super) fn gap(&mut self, d: &Desktop) {
         self.dropped += 1;
-        self.test_events = None;
+        self.test_event_gap();
         self.samples.clear();
         self.restore(d);
     }
@@ -176,6 +177,7 @@ impl Access {
         self.generation = self.generation.wrapping_add(1);
         if !on {
             self.test_events = None;
+            self.test_read = None;
             if let Some((t, _)) = self.listener.take() {
                 t.abort();
             }
@@ -241,6 +243,14 @@ impl Access {
         }
         self.expire(&mut s.mcp);
         s.mcp.calls += 1;
+        if req["name"] == "test_events" {
+            if let Err(error) = authorize("test_events", s.mcp.enabled, false) {
+                let _ = reply.send(json!({"error":error}));
+            } else {
+                self.start_test_read((req, reply), |params| d.core.protocol("protocol.buffers", params).is_ok());
+            }
+            return;
+        }
         if matches!(req["name"].as_str(), Some("buffer_status" | "buffer_trial")) {
             let result = self.buffer_call(d, &mut s.mcp, &req, busy, reply, events.resubscribe());
             if req["name"] == "buffer_trial" {
@@ -287,9 +297,6 @@ impl Access {
         let args = &req["arguments"];
         let write = s.mcp.write && self.until.is_none_or(|t| Instant::now() < t);
         authorize(action, s.mcp.enabled, write)?;
-        if action == "test_events" {
-            return self.read_test_events(args, busy);
-        }
         let settings = d.core.settings().map_err(|_| "settings_unavailable")?;
         match action {
             "audit" => Ok(json!(self.audit)),

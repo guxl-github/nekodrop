@@ -252,11 +252,68 @@ impl Desktop {
             .service_link()
             .and_then(|s| s.last_state())
             .unwrap_or_default();
-        let cards=v["candidates"].as_array().into_iter().flatten().map(|c|json!({"id":c["hw"],"name":c["name"].as_str().unwrap_or_default(),
-            "vendorId":c["vendor"].as_str().unwrap_or_default(),"deviceId":c["hw"],"driver":c["driver"].as_str().unwrap_or_default(),
-            "backend":c["backend"].as_str().unwrap_or_default(),"supported":c["recognized"]==true,"selected":c["hw"]==raw["manualCard"],
-            "concurrent":c["concurrent"]==true,"status":raw["radio"].as_str().unwrap_or_default()})).collect();
-        let models=v["models"].as_array().into_iter().flatten().map(|m|json!({"id":m["key"],"name":m["name"],"backend":m["vendor"],"concurrent":m["concurrent"]==true})).collect();
+        let blocked: Vec<String> = raw["blockedCards"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(|s| s.trim().to_ascii_uppercase()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let active_hw = raw["hardwareId"].as_str().unwrap_or_default();
+        let mut cards: Vec<Value> = v["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                let hw = c["hw"].as_str().unwrap_or_default();
+                let is_blocked = blocked.iter().any(|b| b.eq_ignore_ascii_case(hw));
+                let is_active =
+                    !is_blocked && !active_hw.is_empty() && active_hw.eq_ignore_ascii_case(hw);
+                json!({
+                    "id": c["hw"],
+                    "name": c["name"].as_str().unwrap_or_default(),
+                    "vendorId": c["vendor"].as_str().unwrap_or_default(),
+                    "deviceId": c["hw"],
+                    "driver": c["driver"].as_str().unwrap_or_default(),
+                    "backend": c["backend"].as_str().unwrap_or_default(),
+                    "supported": c["recognized"] == true,
+                    "selected": c["hw"] == raw["manualCard"],
+                    "blocked": is_blocked,
+                    "active": is_active,
+                    "present": true,
+                    "concurrent": c["concurrent"] == true,
+                    "status": raw["radio"].as_str().unwrap_or_default()
+                })
+            })
+            .collect();
+        for hw in blocked {
+            let present = cards
+                .iter()
+                .any(|c| c["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&hw)));
+            if !present {
+                cards.push(json!({
+                    "id": hw,
+                    "name": hw.trim_start_matches("PCI\\"),
+                    "vendorId": "",
+                    "deviceId": hw,
+                    "driver": "",
+                    "backend": "",
+                    "supported": true,
+                    "selected": false,
+                    "blocked": true,
+                    "active": false,
+                    "present": false,
+                    "concurrent": false,
+                    "status": raw["radio"].as_str().unwrap_or_default()
+                }));
+            }
+        }
+        let models = v["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| json!({"id":m["key"],"name":m["name"],"backend":m["vendor"],"concurrent":m["concurrent"]==true}))
+            .collect();
         (cards, models)
     }
     pub(super) async fn radio_action(&self, cmd: &str, a: &Value) -> Reply {
@@ -272,6 +329,12 @@ impl Desktop {
                 {
                     return Err("service disconnected".into());
                 }
+            }
+            "set_card_blocked" => {
+                let link = self.core.service_link().ok_or("service disconnected")?;
+                let hw = a["id"].as_str().ok_or("missing hardware ID")?;
+                let blocked = a["blocked"].as_bool().ok_or("missing blocked flag")?;
+                link.card_block(hw, blocked).await?;
             }
             "get_cards" => {
                 self.fetch_cards().await;

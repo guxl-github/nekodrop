@@ -43,6 +43,7 @@ pub mod commands {
     pub const IDLE_SECONDS: &str = "idle-seconds";
     pub const CARDS: &str = "cards";
     pub const CARD_MANUAL: &str = "card-manual";
+    pub const CARD_BLOCK: &str = "card-block";
     pub const WIFI_SCAN: &str = "wifi-scan";
     pub const WIFI_CONNECT: &str = "wifi-connect";
     pub const WIFI_DISCONNECT: &str = "wifi-disconnect";
@@ -58,6 +59,7 @@ pub mod events {
     pub const CLIENT_QUIT: &str = "client-quit";
     pub const CARDS: &str = "cards";
     pub const CARD_MANUAL: &str = "card-manual";
+    pub const CARD_BLOCK: &str = "card-block";
     pub const WIFI_CONNECT: &str = "wifi-connect";
 }
 

@@ -595,6 +595,13 @@
   "set.card.nolist": "Aucune carte réseau Intel, Realtek ou MediaTek n'a été trouvée",
   "set.card.recognized": "détecté",
   "set.card.unrecognized": "Pas détecté",
+  "set.card.allowList": "Cartes Wi-Fi autorisées pour AirDrop",
+  "set.card.allowList.hint": "Désactivez une carte pour la bloquer. NekoDrop ne la prendra jamais en charge, même si les autres cartes sont débranchées.",
+  "set.card.activeBadge": "Active",
+  "set.card.blockedBadge": "Bloquée",
+  "set.card.offlineBadge": "Débranchée",
+  "set.card.allBlocked": "Toutes les cartes Wi-Fi détectées sont bloquées. Réactivez un interrupteur ci-dessous pour utiliser AirDrop.",
+  "set.card.blockedError": "Cette carte est bloquée ; autorisez-la d’abord ci-dessus",
   "set.experimental": "expérimental",
   "set.optionsUnsupported": "Les options grisées n'ont aucun effet sur cette carte réseau, qu'elles soient activées ou non.",
   "set.channelWidth": "Largeur du canal AirDrop à 5 GHz",
@@ -1127,5 +1134,7 @@
   "mode.dedicated": "AirDrop seul, sans Wi-Fi",
   "mode.dedicated.short": "AirDrop seul, sans Wi-Fi",
   "mode.dedicated.hint": "Cette carte n’utilise pas le Wi-Fi. Passez par Ethernet ou une autre carte",
-  "wifi.dedicatedMode": "Le mode « AirDrop seul, sans Wi-Fi » est actif : cette carte ne se connecte pas au Wi-Fi. Pour l’utiliser en ligne, choisissez « Wi-Fi et AirDrop ensemble » ou « AirDrop pendant le partage » dans les paramètres."
+  "wifi.dedicatedMode": "Le mode « AirDrop seul, sans Wi-Fi » est actif : cette carte ne se connecte pas au Wi-Fi. Pour l’utiliser en ligne, choisissez « Wi-Fi et AirDrop ensemble » ou « AirDrop pendant le partage » dans les paramètres.",
+  "set.dragFloatEnhanced": "Glisser-déposer flottant amélioré et mise en attente sur carte",
+  "set.dragFloatEnhancedHint": "Récupère les glissements manqués de l'Explorateur, affiche la barre flottante même lorsque la fenêtre principale est visible et conserve les fichiers déposés sur la carte flottante au lieu d'ouvrir la fenêtre Envoyer. Désactivez pour le comportement par défaut."
 }

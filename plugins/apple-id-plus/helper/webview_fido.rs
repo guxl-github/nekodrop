@@ -135,6 +135,19 @@ pub fn run_webview_ceremony(challenge_json: String) -> Result<String, &'static s
       failed: "Не удалось проверить ключ безопасности. Повторите попытку.",
       retry: "Повторить проверку ключа безопасности"
     },
+    tr: {
+      title: "Güvenlik anahtarı doğrulaması",
+      desc: "Aşağıdaki düğmeye tıklayın, ardından Windows istemini izleyerek güvenlik anahtarınıza dokunun veya PIN kodunu girin. Doğrulama verileri yalnızca Apple'a gönderilir.",
+      useKey: "Güvenlik anahtarını kullan",
+      footer: "Apple ID oturumu açıldıktan sonra nekodrop AirDrop kimlik bilgilerini istemeye devam eder",
+      waiting: "Windows bekleniyor…",
+      prompt: "Windows güvenlik anahtarı penceresinde dokunma veya PIN adımını tamamlayın",
+      verified: "Doğrulandı",
+      continuing: "Doğrulandı. Apple ID oturumu açılmaya devam ediliyor…",
+      cancelled: "Doğrulama iptal edildi. Tekrar denemek için düğmeye tıklayın.",
+      failed: "Güvenlik anahtarı doğrulaması başarısız. Tekrar deneyin.",
+      retry: "Güvenlik anahtarını tekrar dene"
+    },
     uk: {
       title: "Перевірка ключа безпеки",
       desc: "Натисніть кнопку нижче, а потім дотримуйтесь підказок Windows, щоб торкнутися ключа безпеки або ввести PIN-код. Дані перевірки надсилаються лише Apple.",

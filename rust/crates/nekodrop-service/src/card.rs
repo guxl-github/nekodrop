@@ -60,14 +60,31 @@ pub struct ManualCardSelection {
 }
 
 static MANUAL_SELECTION: OnceLock<RwLock<ManualCardSelection>> = OnceLock::new();
+static BLOCKED_CARDS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
 static GLOBAL_BINDINGS: OnceLock<CardBindings> = OnceLock::new();
 
 fn manual_lock() -> &'static RwLock<ManualCardSelection> {
     MANUAL_SELECTION.get_or_init(|| RwLock::new(ManualCardSelection::default()))
 }
 
+fn blocked_lock() -> &'static RwLock<Vec<String>> {
+    BLOCKED_CARDS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
 fn global_bindings() -> &'static CardBindings {
     GLOBAL_BINDINGS.get_or_init(CardBindings::new)
+}
+
+/// Normalizes a PCI/USB hardware ID for case-insensitive storage and comparison.
+pub fn normalize_hardware_id(hardware_id: &str) -> String {
+    hardware_id.trim().to_ascii_uppercase()
+}
+
+/// The block list matches prefixes, so only accept the full model IDs emitted by candidates.
+pub fn valid_block_id(hw: &str) -> bool {
+    crate::card_catalog::parse_pnp_id(hw).is_some_and(|(bus, vendor, device)| {
+        crate::card_catalog::hardware_id_of(bus, &vendor, &device) == hw
+    })
 }
 
 /// Sets the user's manual card override used by [`find`] when no catalog card matches.
@@ -81,6 +98,38 @@ pub fn set_manual_selection(hardware_id: impl Into<String>, model: impl Into<Str
 /// Returns the current manual card override.
 pub fn manual_selection() -> ManualCardSelection {
     manual_lock().read().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Sets the list of blocked PCI/USB hardware IDs that [`find`] must never select or fall back to.
+pub fn set_blocked_cards(ids: &[String]) {
+    let mut normalized = Vec::new();
+    for id in ids {
+        let norm = normalize_hardware_id(id);
+        if valid_block_id(&norm) && !normalized.iter().any(|existing: &String| existing == &norm) {
+            normalized.push(norm);
+        }
+    }
+    if let Ok(mut guard) = blocked_lock().write() {
+        *guard = normalized;
+    }
+}
+
+/// Returns the normalized list of blocked PCI/USB hardware IDs.
+pub fn blocked_cards() -> Vec<String> {
+    blocked_lock().read().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// True when `id` (either a hardware ID or a full PnP device instance ID) matches any entry in `blocked`.
+pub fn matches_blocked_list(id: &str, blocked: &[String]) -> bool {
+    blocked
+        .iter()
+        .any(|hw| matches_manual_hardware_prefix(id, hw))
+}
+
+/// True when `id` matches any currently blocked hardware ID.
+pub fn is_blocked(id: &str) -> bool {
+    let list = blocked_cards();
+    matches_blocked_list(id, &list)
 }
 
 /// Device IDs (PCI DEV / USB PID) of all active catalog profiles.
@@ -392,8 +441,16 @@ pub fn find_with_plugins(
     instance_id: Option<&str>,
     plugins: &[AdapterProfile],
 ) -> Option<CardInfo> {
-    platform::find_with_plugins(instance_id, plugins)
+    find_with_plugins_platform(instance_id, plugins)
 }
+
+/// Finds any present supported or manually selected card still bound to nekodrop's
+/// proxy driver, ignoring `blocked_cards`, so give-back and startup recovery can
+/// return a stranded blocked adapter to Windows.
+pub fn find_proxy_bound_with_plugins(plugins: &[AdapterProfile]) -> Option<CardInfo> {
+    find_proxy_bound_with_plugins_platform(plugins)
+}
+
 pub fn find(instance_id: Option<&str>) -> Option<CardInfo> {
     find_platform(instance_id)
 }
@@ -404,9 +461,15 @@ pub fn switch_realtek_cd_mode() -> bool {
     switch_realtek_cd_mode_platform()
 }
 
+/// Enumerates PCI/USB network controller candidates for selection in Settings,
+/// including cards matched by loaded radio plugins.
+pub fn candidates_with_plugins(plugins: &[AdapterProfile]) -> Vec<CardCandidate> {
+    candidates_with_plugins_platform(plugins)
+}
+
 /// Enumerates PCI/USB network controller candidates for manual selection in Settings.
 pub fn candidates() -> Vec<CardCandidate> {
-    candidates_platform()
+    candidates_with_plugins_platform(&[])
 }
 
 /// Returns the Windows network interface GUID (`NetCfgInstanceId`) of `instance_id`.
@@ -1118,13 +1181,22 @@ mod platform {
         plugins: &[AdapterProfile],
     ) -> Option<CardInfo> {
         let manual_sel = manual_selection();
+        let blocked = if instance_id.is_none() {
+            blocked_cards()
+        } else {
+            Vec::new()
+        };
 
-        // Pass 1: an explicit manual choice wins over automatic matching. Every bus
-        // is scanned instead of stopping at the first automatic match, the card may
-        // be one a profile (a radio plugin included) matches, and composite USB
-        // adapters are redirected to their WLAN function the same way pass 2 does.
-        if instance_id.is_none() && !manual_sel.hardware_id.is_empty() {
-            if let Some(found) = find_by_manual(&manual_sel, plugins) {
+        // Pass 1: an explicit manual choice wins over automatic matching, unless
+        // that card is blocked. Every bus is scanned instead of stopping at the
+        // first automatic match, the card may be one a profile (a radio plugin
+        // included) matches, and composite USB adapters are redirected to their
+        // WLAN function the same way pass 2 does.
+        if instance_id.is_none()
+            && !manual_sel.hardware_id.is_empty()
+            && !matches_blocked_list(&manual_sel.hardware_id, &blocked)
+        {
+            if let Some(found) = find_by_manual(&manual_sel, plugins, &blocked) {
                 return Some(found);
             }
         }
@@ -1161,6 +1233,8 @@ mod platform {
                     if !id.eq_ignore_ascii_case(target) {
                         continue;
                     }
+                } else if matches_blocked_list(&id, &blocked) {
+                    continue;
                 }
                 // A composite USB adapter's interface child is skipped while
                 // enumerating, so the parent is matched and redirected to the
@@ -1199,6 +1273,7 @@ mod platform {
     fn find_by_manual(
         sel: &ManualCardSelection,
         plugins: &[AdapterProfile],
+        blocked: &[String],
     ) -> Option<CardInfo> {
         for bus in ["PCI", "USB"] {
             let bus_w = to_wide(bus);
@@ -1230,6 +1305,9 @@ mod platform {
                 if is_usb_interface_child(&id) {
                     continue;
                 }
+                if matches_blocked_list(&id, blocked) {
+                    continue;
+                }
                 if !matches_manual_hardware_prefix(&id, &sel.hardware_id) {
                     continue;
                 }
@@ -1254,7 +1332,75 @@ mod platform {
         None
     }
 
-    pub fn candidates() -> Vec<CardCandidate> {
+    /// Finds any present card still bound to nekodrop's own proxy driver,
+    /// ignoring `blocked_cards`, for give-back and crash recovery.
+    pub fn find_proxy_bound_with_plugins(plugins: &[AdapterProfile]) -> Option<CardInfo> {
+        let manual_sel = manual_selection();
+        for bus in ["PCI", "USB"] {
+            let bus_w = to_wide(bus);
+            let set = unsafe {
+                SetupDiGetClassDevsW(
+                    std::ptr::null(),
+                    bus_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    DIGCF_PRESENT | DIGCF_ALLCLASSES,
+                )
+            };
+            if set == 0 || set == INVALID_HANDLE_VALUE as isize {
+                continue;
+            }
+            let mut idx = 0u32;
+            let mut found: Option<CardInfo> = None;
+            loop {
+                let mut data = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ClassGuid: ZERO_GUID,
+                    DevInst: 0,
+                    Reserved: 0,
+                };
+                if unsafe { SetupDiEnumDeviceInfo(set, idx, &mut data) } == 0 {
+                    break;
+                }
+                idx += 1;
+
+                let id = dev_instance_id(set, &mut data);
+                if is_usb_interface_child(&id) {
+                    continue;
+                }
+                let profile = match_active(&id)
+                    .or_else(|| card_catalog::match_profile(plugins, &id).cloned())
+                    .or_else(|| {
+                        if !manual_sel.hardware_id.is_empty()
+                            && matches_manual_hardware_prefix(&id, &manual_sel.hardware_id)
+                        {
+                            manual_profile(&id, &manual_sel.model)
+                        } else {
+                            None
+                        }
+                    });
+                let Some(profile) = profile else {
+                    continue;
+                };
+                let card = match realtek_usb_wlan_function(set, &profile) {
+                    Some((cid, mut cdata)) => describe(set, &mut cdata, cid, profile),
+                    None => describe(set, &mut data, id, profile),
+                };
+                if bound_to_our_proxy(&card) {
+                    found = Some(card);
+                    break;
+                }
+            }
+            unsafe {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    pub fn candidates_with_plugins(plugins: &[AdapterProfile]) -> Vec<CardCandidate> {
         let models = manual_models();
         let mut list = Vec::new();
         for (bus_name, bus_kind) in [("PCI", RadioBusKind::Pci), ("USB", RadioBusKind::Usb)] {
@@ -1295,10 +1441,11 @@ mod platform {
                 let Some((b, v, d)) = parse_pnp_id(&id) else {
                     continue;
                 };
-                if !vendors.contains(v.as_str()) {
+                let recognized = match_active(&id).is_some()
+                    || card_catalog::match_profile(plugins, &id).is_some();
+                if !recognized && !vendors.contains(v.as_str()) {
                     continue;
                 }
-                let recognized = match_active(&id).is_some();
                 let class_name = registry_property(set, &mut data, SPDRP_CLASS);
                 if !recognized
                     && !guid_eq(data.ClassGuid, NET_CLASS_GUID)
@@ -1555,6 +1702,19 @@ fn driver_info_platform(instance_id: &str) -> (String, String, Option<Uuid>) {
 }
 
 #[cfg(windows)]
+fn find_with_plugins_platform(
+    instance_id: Option<&str>,
+    plugins: &[AdapterProfile],
+) -> Option<CardInfo> {
+    platform::find_with_plugins(instance_id, plugins)
+}
+
+#[cfg(windows)]
+fn find_proxy_bound_with_plugins_platform(plugins: &[AdapterProfile]) -> Option<CardInfo> {
+    platform::find_proxy_bound_with_plugins(plugins)
+}
+
+#[cfg(windows)]
 fn find_platform(instance_id: Option<&str>) -> Option<CardInfo> {
     platform::find(instance_id)
 }
@@ -1565,8 +1725,8 @@ fn switch_realtek_cd_mode_platform() -> bool {
 }
 
 #[cfg(windows)]
-fn candidates_platform() -> Vec<CardCandidate> {
-    platform::candidates()
+fn candidates_with_plugins_platform(plugins: &[AdapterProfile]) -> Vec<CardCandidate> {
+    platform::candidates_with_plugins(plugins)
 }
 
 #[cfg(windows)]
@@ -1590,6 +1750,19 @@ fn driver_info_platform(_instance_id: &str) -> (String, String, Option<Uuid>) {
 }
 
 #[cfg(not(windows))]
+fn find_with_plugins_platform(
+    _instance_id: Option<&str>,
+    _plugins: &[AdapterProfile],
+) -> Option<CardInfo> {
+    None
+}
+
+#[cfg(not(windows))]
+fn find_proxy_bound_with_plugins_platform(_plugins: &[AdapterProfile]) -> Option<CardInfo> {
+    None
+}
+
+#[cfg(not(windows))]
 fn find_platform(_instance_id: Option<&str>) -> Option<CardInfo> {
     None
 }
@@ -1600,7 +1773,7 @@ fn switch_realtek_cd_mode_platform() -> bool {
 }
 
 #[cfg(not(windows))]
-fn candidates_platform() -> Vec<CardCandidate> {
+fn candidates_with_plugins_platform(_plugins: &[AdapterProfile]) -> Vec<CardCandidate> {
     Vec::new()
 }
 
@@ -1853,5 +2026,41 @@ mod tests {
             r"PCI\VEN_8086&DEV_27250\4&1",
             r"PCI\VEN_8086&DEV_2725"
         ));
+    }
+
+    #[test]
+    fn blocked_cards_matching_is_case_insensitive_and_boundary_safe() {
+        let blocked = vec![
+            normalize_hardware_id(r" pci\ven_14c3&dev_7925 "),
+            normalize_hardware_id(r"USB\VID_0BDA&PID_C820"),
+        ];
+        assert!(matches_blocked_list(
+            r"PCI\VEN_14C3&DEV_7925&SUBSYS_792514C3\4&1",
+            &blocked
+        ));
+        assert!(matches_blocked_list(r"pci\ven_14c3&dev_7925", &blocked));
+        assert!(!matches_blocked_list(
+            r"PCI\VEN_14C3&DEV_79250\4&1",
+            &blocked
+        ));
+        assert!(matches_blocked_list(
+            r"USB\VID_0BDA&PID_C820&MI_02\6&1",
+            &blocked
+        ));
+        assert!(!matches_blocked_list(
+            r"USB\VID_A69C&PID_88DE\001",
+            &blocked
+        ));
+
+        set_blocked_cards(&[
+            r"pci\ven_14c3&dev_7925".into(),
+            r"PCI\VEN_14C3&DEV_7925".into(),
+            "  ".into(),
+        ]);
+        assert_eq!(blocked_cards(), vec![r"PCI\VEN_14C3&DEV_7925"]);
+        assert!(is_blocked(r"PCI\VEN_14C3&DEV_7925&SUBSYS_1234\4&1"));
+        assert!(!is_blocked(r"USB\VID_A69C&PID_88DE\001"));
+        set_blocked_cards(&[]);
+        assert!(blocked_cards().is_empty());
     }
 }

@@ -56,7 +56,7 @@ Tell the assistant which devices you have. Use `test_begin` and `test_results` o
 
 ### Automating AirDrop receive tests
 
-Use the read-only `test_events` tool on the existing local MCP connection. Before sending, call it with an empty cursor to mark the current position. Start only when `busy` is false.
+Use the read-only `test_events` tool on the existing local MCP connection. Before sending, call it with an empty cursor to mark the current position. Each read waits for a read-only buffer status reply behind earlier worker events. An offline worker, a missing reply after two seconds or queued desktop events set `caught_up: false` and `busy: true`. Read again later with the returned cursor. Start only after draining all pages with no gaps or unexpected events and seeing `busy: false`. Idle describes only the instant of the check.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_events","arguments":{"cursor":""}}}
@@ -65,9 +65,10 @@ Use the read-only `test_events` tool on the existing local MCP connection. Befor
 Parse `result.content[0].text` as JSON after checking `isError`. Pass the returned `cursor` unchanged on the next call. Drain immediately while `more` is true, otherwise poll about once per second. Each reader has its own cursor. This tool works independently of the 32-entry `test_results` window.
 
 - Schema 1 returns up to 64 events in ascending `seq` order. Each event has `unix_ms`, `request` (a worker-local number) and `event`. Match the same request from `asked` (file and link counts, estimated `total`) through `accepted` and sampled `incoming` (`done`, `total` in bytes).
-- Only the latest `incoming` sample per request is kept. Each update gets a fresh sequence number. Sequence numbers can skip. Check `gap` for missing records.
-- `stored` confirms local storage. For uploads it includes `bytes`, `receive_ms` and `ack_sent` (the local response write succeeded). These can be null for inline data or an older worker. For positive durations, MB/s = bytes / (1000 × receive_ms). Verify the file hash and sender separately, even if the ACK was written. Never resend solely because the ACK failed.
+- Only the latest `incoming` sample per request is kept. Each update gets a fresh sequence number. Sequence numbers can skip. Check `gap` for missing records. `started_ms` preserves the Unix millisecond timestamp of the first zero-byte sample the desktop saw. It may be absent or null if missed.
+- `stored` confirms local storage. A `payload_kind` of `inline` confirms only the text or links, even when the offer includes a sidecar file. An `upload` includes `bytes`, `receive_ms` and `ack_sent` (the local response write succeeded). Older workers can return nulls. For positive durations, MB/s = bytes / (1000 × receive_ms). Verify the file hash and sender separately, even if the ACK was written. Never resend solely because the ACK failed.
 - `declined`, `expired`, `left`, `cancelled`, `timeout` and `lost` end an unsuccessful request. An empty page or an idle desktop alone does not mean completion.
+- `lost`, `timeout` and `cancelled` may include `failure_kind` and `retryable`. Only `timeout`, `connection` and `busy` are retry candidates. Check that the sender failed and no local copy appeared first. Avoid automatic retries for `limit`, `invalid`, `storage`, `cancelled` and `unknown`. Older desktops may omit the new fields.
 - The desktop keeps the latest 512 events in memory after the first call. If a reader falls behind, the worker or desktop restarts, MCP is disabled and re-enabled, or the desktop loses events, the next read reports `gap: true` and a null cursor. Treat that run as inconclusive. Start a fresh observation before the next transfer. The tool omits names, paths, peer identifiers and raw errors.
 
 ## Tuning

@@ -595,6 +595,13 @@
   "set.card.nolist": "No se han encontrado tarjetas de red Intel, Realtek o MediaTek",
   "set.card.recognized": "Detectado",
   "set.card.unrecognized": "No detectado",
+  "set.card.allowList": "Tarjetas Wi-Fi permitidas para AirDrop",
+  "set.card.allowList.hint": "Desactiva una tarjeta para bloquearla. NekoDrop nunca la tomará, aunque se desconecten las demás.",
+  "set.card.activeBadge": "Activa",
+  "set.card.blockedBadge": "Bloqueada",
+  "set.card.offlineBadge": "No conectada",
+  "set.card.allBlocked": "Todas las tarjetas Wi-Fi detectadas están bloqueadas. Vuelve a activar cualquier interruptor abajo para usar AirDrop.",
+  "set.card.blockedError": "Esta tarjeta está bloqueada; permítela arriba primero",
   "set.experimental": "Experimentación",
   "set.optionsUnsupported": "Las opciones en gris no tienen efecto en esta tarjeta de red, estén activadas o no.",
   "set.channelWidth": "Ancho del canal AirDrop de 5 GHz",
@@ -1127,5 +1134,7 @@
   "mode.dedicated": "Solo AirDrop, sin Wi-Fi",
   "mode.dedicated.short": "Solo AirDrop, sin Wi-Fi",
   "mode.dedicated.hint": "Esta tarjeta no usa Wi-Fi. Conéctate por cable o con otra tarjeta",
-  "wifi.dedicatedMode": "El modo «Solo AirDrop, sin Wi-Fi» está activo y esta tarjeta no se conecta a Wi-Fi. Para usarla en línea, elige «Wi-Fi y AirDrop a la vez» o «AirDrop solo al compartir» en Ajustes."
+  "wifi.dedicatedMode": "El modo «Solo AirDrop, sin Wi-Fi» está activo y esta tarjeta no se conecta a Wi-Fi. Para usarla en línea, elige «Wi-Fi y AirDrop a la vez» o «AirDrop solo al compartir» en Ajustes.",
+  "set.dragFloatEnhanced": "Arrastre flotante mejorado y retención en la tarjeta",
+  "set.dragFloatEnhancedHint": "Recupera arrastres perdidos del Explorador, muestra la barra flotante incluso con la ventana principal visible y mantiene los archivos soltados en la tarjeta flotante en lugar de abrir la ventana Enviar. Desactívalo para el comportamiento predeterminado."
 }

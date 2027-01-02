@@ -71,7 +71,7 @@ impl Desktop {
             key if key.starts_with("appleid_")||key.starts_with("mac_import_")||key.starts_with("xiaomi_lyra_")=>return self.account_action(cmd,a).await,
             "install_theme_file"|"remove_custom_theme"|"import_theme_dialog"|"install_store_theme"=>return self.theme_action(app,cmd,a).await,
             "get_settings_bundle"=>{self.fetch_cards().await;return self.bundle(app)},
-            "select_manual_card"|"get_cards"|"mta_bluetooth_diagnostics"|"save_mta_diagnostics"|"run_diagnostic_report"|"start_windows_service"=>return self.radio_action(cmd,a).await,
+            "select_manual_card"|"set_card_blocked"|"get_cards"|"mta_bluetooth_diagnostics"|"save_mta_diagnostics"|"run_diagnostic_report"|"start_windows_service"=>return self.radio_action(cmd,a).await,
             "open_url"=>{
                 let url=text(a,"url")?;
                 if !nekodrop_core::history::TransferHistory::is_web_url(url){return Err("invalid web URL".into())}

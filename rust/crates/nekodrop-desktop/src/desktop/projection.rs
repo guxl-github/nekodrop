@@ -104,8 +104,13 @@ impl Desktop {
             "installed":enabled.listed(id),"enabled":enabled.has(id),"experimental":false})
             })
             .collect::<Vec<_>>();
+        let raw = self
+            .core
+            .service_link()
+            .and_then(|v| v.last_state())
+            .unwrap_or_default();
         Ok(
-            json!({"settings":s,"themes":self.themes(),"plugins":self.installed()?,"builtInModules":builtins,
+            json!({"settings":s,"service":raw,"themes":self.themes(),"plugins":self.installed()?,"builtInModules":builtins,
         "relayRules":s["relayRules"],"defaultTargets":self.transfers.lock().unwrap().targets(&self.core.settings().map_err(err)?),"hardwareCards":cards,"hardwareModels":models,
         "appleIdentity":accounts::apple(),
         "xiaomiAccount":accounts::xiaomi(),

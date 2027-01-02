@@ -85,6 +85,12 @@ fn fallback_char_width(ch: char, size: f32) -> f32 {
 /// does not expose per character, so those codepoints use an em-width
 /// estimate instead.
 pub(super) fn measure_text(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
+    measure_input(cx, text, size * fonts::arabic_scale(text), weight)
+}
+
+/// Same, for text typed into a field: fields draw every script at one size so
+/// the caret stays in place, so small Arabic faces are not enlarged there.
+pub(super) fn measure_input(cx: &App, text: &str, size: f32, weight: FontWeight) -> f32 {
     let size = size * parts::text_scale();
     let ts = cx.text_system();
     let mut font = font(ui_face());
@@ -220,6 +226,7 @@ fn language_name(code: &str) -> &str {
         "uk" => "Українська",
         "th" => "ไทย",
         "ar" => "العربية",
+        "tr" => "Türkçe",
         other => other,
     }
 }
@@ -1136,6 +1143,18 @@ mod history_tests {
             history_content_height(ONE_PAGE_ROWS) - HISTORY_VIEWPORT_HEIGHT,
             56.
         );
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn turkish_is_available_in_language_picker() {
+        assert_eq!(language_name("tr"), "Türkçe");
+        assert!(locale_choices().iter().any(|(code, name)| code == "tr" && name == "Türkçe"));
+        assert_eq!(language_label("tr"), "Türkçe");
     }
 }
 

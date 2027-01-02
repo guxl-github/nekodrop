@@ -60,6 +60,7 @@ pub fn category_for_path(path: impl AsRef<Path>) -> &'static str {
 pub fn localized_names(language: &str) -> &'static [&'static str; 7] {
     match language {
         "zh" => &["程序", "压缩包", "文档", "音乐", "视频", "图片", "其他"],
+        "tr" => &["Programlar", "Arşivler", "Belgeler", "Müzik", "Videolar", "Resimler", "Diğer"],
         "ar" => &["البرامج", "الأرشيفات", "المستندات", "الموسيقى", "الفيديو", "الصور", "أخرى"],
         "zh-Hant" => &["程式", "壓縮檔", "文件", "音樂", "影片", "圖片", "其他"],
         "ja" => &[
@@ -509,6 +510,8 @@ mod tests {
         assert_eq!(localized_category_name("Pictures", "uk"), "Зображення");
         assert_eq!(localized_category_name("Pictures", "ar"), "الصور");
         assert_eq!(localized_category_name("Pictures", "th"), "รูปภาพ");
+        assert_eq!(localized_names("tr"), &["Programlar", "Arşivler", "Belgeler", "Müzik", "Videolar", "Resimler", "Diğer"]);
+        assert_eq!(localized_category_name("Documents", "tr"), "Belgeler");
     }
 
     #[test]

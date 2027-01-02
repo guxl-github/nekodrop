@@ -187,7 +187,7 @@ fn tools() -> Value {
     );
     add(
         "test_events",
-        "Read local AirDrop receive events. Start with an empty cursor before sending, then pass back cursor. Drain while more is true. A gap invalidates the run. Stored is local only.",
+        "Read local AirDrop receive events. Mark with an empty cursor, then pass back cursor. Drain while more is true. Wait for busy=false before sending. A gap invalidates the run. Stored is local only. Verify sender failure and absence of a copy before any retry.",
         json!({"cursor":{"type":"string","maxLength":57}}),
         false,
     );

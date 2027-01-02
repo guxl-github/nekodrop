@@ -193,7 +193,10 @@ impl Supervisor {
         }
         let selected_card = card.is_some();
         let mut native_only_hold = false;
-        if let Some(c) = card.or_else(|| self.hw.find(None)) {
+        if let Some(c) = card
+            .or_else(|| self.hw.find_stuck_proxy())
+            .or_else(|| self.hw.find(None))
+        {
             let current = self.hw.find(Some(&c.instance_id));
             let native_locked = cfg.power_cycle_required.contains_key(&c.instance_id.to_ascii_uppercase());
             // A timed-out proxy bind may still complete after the native INF
@@ -294,6 +297,20 @@ impl Supervisor {
             *self.reconnect.lock().unwrap_or_else(|e| e.into_inner()) = task;
             }
         }
+        let active_blocked = {
+            let s = self.lock();
+            s.active_profile.as_ref().is_some_and(|p| {
+                card::matches_blocked_list(&p.hardware_id(), &s.config.blocked_cards)
+            }) || s.rt.card.as_ref().is_some_and(|c| {
+                card::matches_blocked_list(&c.instance_id, &s.config.blocked_cards)
+                    || card::matches_blocked_list(&c.hardware_id, &s.config.blocked_cards)
+            })
+        };
+        let replacement = if active_blocked {
+            self.hw.find(None)
+        } else {
+            None
+        };
         let mut s = self.lock();
         s.rt.proxy_ready = false;
         s.rt.bind_attempted = false;
@@ -302,6 +319,20 @@ impl Supervisor {
         s.rt.vendor_returned = true;
         if s.rt.epoch != epoch {
             return Ok(());
+        }
+        if active_blocked {
+            s.rt.hold = false;
+            if let Some(next) = replacement.filter(|c| {
+                !card::matches_blocked_list(&c.instance_id, &s.config.blocked_cards)
+                    && !card::matches_blocked_list(&c.hardware_id, &s.config.blocked_cards)
+            }) {
+                if s.card(&next) {
+                    self.save(&s);
+                }
+            } else {
+                s.clear_card();
+                s.rt.resume = false;
+            }
         }
         s.rt.stopping = false;
         s.mode_changing = false;

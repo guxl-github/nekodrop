@@ -3,7 +3,7 @@
 ; needed), the user-mode radios, awdld + Wintun, the native Rust AirDrop engine
 ; (nekodrop-airdrop.exe), native Rust protocol workers, the register-proxy
 ; driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "3.9.3"
+#define AppVersion "3.9.7"
 
 [Setup]
 AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}
@@ -41,6 +41,7 @@ Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
+Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [CustomMessages]
 Mcp=AI assistant (MCP)
@@ -96,6 +97,14 @@ uk.StartNow=Запустити nekodrop
 uk.Desktop=Створити ярлик на робочому столі
 uk.ClashEgress=Стежити за Wi-Fi nekodrop у клієнтах Clash (для режиму TUN)
 uk.ServiceDisabled=nekodrop оновлено. AirDrop призупинено, бо його службу Windows вимкнено.%n%nЩоб знову користуватися ним, установіть для служби nekodrop AirDrop тип запуску «Автоматично» і запустіть її в «Службах» Windows.
+
+tr.Mcp=Yapay zekâ asistanı (MCP)
+tr.ServiceDisabled=nekodrop güncellendi. Windows hizmeti devre dışı olduğundan AirDrop duraklatıldı.%n%nTekrar kullanmak için Windows Hizmetleri’nde nekodrop AirDrop hizmetinin başlangıç türünü Otomatik olarak ayarlayın ve hizmeti başlatın.
+tr.Installing=Sürücü, TAP bağdaştırıcısı, güvenlik duvarı kuralları ve nekodrop hizmeti yükleniyor (yaklaşık bir dakika)…
+tr.Failed=nekodrop sistem bileşenleri yüklenemedi:%n%n%1%n%nTam günlük: %2
+tr.StartNow=nekodrop’u başlat
+tr.Desktop=Masaüstü kısayolu oluştur
+tr.ClashEgress=Clash istemcilerinde nekodrop Wi-Fi bağlantısını izle (TUN için isteğe bağlı)
 
 [Tasks]
 #ifndef WpfRollback
@@ -242,7 +251,13 @@ begin
     // install.ps1 writes UTF-8 (with a BOM); LoadStringFromFile read it as ANSI,
     // which garbled Windows' own Chinese error text and showed the BOM as a stray character.
     Err := '';
-    if LoadStringsFromFile(ExpandConstant('{commonappdata}\nekodrop\install-error.txt'), Lines) then
+    // Before ACL setup succeeds, any old error file or transcript is stale.
+    if Code = 935 then
+    begin
+      Err := 'icacls.exe: ' + ExpandConstant('{commonappdata}\nekodrop') + ' (935)';
+      LogPath := '-';
+    end
+    else if LoadStringsFromFile(ExpandConstant('{commonappdata}\nekodrop\install-error.txt'), Lines) then
       for I := 0 to GetArrayLength(Lines) - 1 do
         Err := Err + Lines[I] + #13#10;
     Err := Trim(Err);

@@ -287,6 +287,7 @@ struct Palette {
     success: u32,
     error: u32,
     success_bg: u32,
+    error_bg: u32,
     bubble: u32,
     highlight: u32,
     dialog: u32,
@@ -427,6 +428,7 @@ impl Palette {
             success: color("Success", choose(0x0f7b0f, 0x6ccb5f)),
             error,
             success_bg: color("SuccessBg", choose(0xdff6dd, 0x0f3214)),
+            error_bg: color("ErrorBg", choose(0xfde7e9, 0x3b181b)),
             bubble: color("BubbleFrame", mix(bg, accent, 0.76)),
             highlight: color("Highlight", mix(bg, accent, 0.11)),
         }
@@ -445,6 +447,7 @@ impl Palette {
             GREEN => self.success,
             RED => self.error,
             0xdff6dd => self.success_bg,
+            0xfde7e9 => self.error_bg,
             0x45958f => self.bubble,
             0xffffff => self.hover,
             DIALOG => self.dialog,
@@ -672,7 +675,7 @@ pub fn card(d: Div) -> Div {
     })
 }
 fn text_width(t: &str, size: f32) -> f32 {
-    let size = size * parts::text_scale();
+    let size = size * parts::text_scale() * super::fonts::arabic_scale(t);
     t.chars()
         .map(|c| if (c as u32) >= 0x2E80 { size } else { 0.55 * size })
         .sum()

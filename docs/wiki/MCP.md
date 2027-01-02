@@ -69,7 +69,7 @@ args = ["--stdio"]
 
 ### 自动测试 AirDrop 接收
 
-通过本机 MCP 调用只读工具 `test_events`。发送前用空游标标记当前位置，确认 `busy` 为 false 后再发送。
+通过本机 MCP 调用只读工具 `test_events`。发送前用空游标标记当前位置。每次查询通过只读缓冲区状态回执确认接收进程此前输出的事件已到达桌面。进程离线、2 秒内没有回执或桌面仍有排队事件时会返回 `caught_up: false` 和 `busy: true`，稍后用返回的游标继续读。确认没有意外事件、没有缺口、已读完所有页且 `busy` 为 false 后再发送。空闲只代表查询时刻的状态。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test_events","arguments":{"cursor":""}}}
@@ -78,9 +78,10 @@ args = ["--stdio"]
 检查 `isError` 后把 `result.content[0].text` 解析为 JSON。下一次调用原样传回返回值里的 `cursor`。`more` 为 true 时立即翻页，否则可每秒查询一次。每个读取方独立保存游标，不受 `test_results` 的 32 条记录窗口限制。
 
 - 第 1 版每页最多 64 条事件，按 `seq` 递增排列。每条包含 `unix_ms`、接收进程分配的请求编号 `request` 和事件名 `event`。用相同编号关联 `asked`（文件数、链接数、预估总字节数）、`accepted` 和 `incoming`（进度采样，`done`、`total` 单位为字节）。
-- 每个请求只保留最新一条 `incoming` 进度，每次更新分配新序号。`seq` 可以跳号，是否缺失记录以 `gap` 为准。
-- `stored` 表示本地已保存。文件上传还会返回 `bytes`、`receive_ms` 和 `ack_sent`（本机是否成功写出响应）。内联内容或旧接收进程可能返回空值。耗时大于零时，MB/s = bytes / (1000 × receive_ms)。另行核对文件哈希和发送端结果，即使写出响应失败也不要直接重发。
+- 每个请求只保留最新一条 `incoming` 进度，每次更新分配新序号。`seq` 可以跳号，是否缺失记录以 `gap` 为准。`started_ms` 保留桌面首次观察到零字节进度的 Unix 毫秒时间，未观察到时可能缺失或为空。
+- `stored` 表示本地已保存。`payload_kind` 为 `inline` 时只确认内联文本或链接已保存，不能据此确认同一请求的附带文件。文件上传为 `upload`，含 `bytes`、`receive_ms` 和 `ack_sent`（本机是否成功写出响应）。旧接收进程可能返回空值。只在耗时大于零时计算 MB/s = bytes / (1000 × receive_ms)。另行核对文件哈希和发送端结果，即使写出响应失败也不要直接重发。
 - `declined`、`expired`、`left`、`cancelled`、`timeout`、`lost` 表示本笔未成功。空页或电脑空闲均不能单独证明传输完成。
+- `lost`、`timeout`、`cancelled` 可附带 `failure_kind` 和 `retryable`。只有 `timeout`、`connection`、`busy` 可能适合重试，仍需确认发送端失败且本地没有新副本。`limit`、`invalid`、`storage`、`cancelled`、`unknown` 均不建议自动重试。旧桌面可能不提供这些新增字段。
 - 首次调用后，桌面端在内存中保留最近 512 条事件。读取落后导致记录被覆盖、接收进程或桌面重启、MCP 关闭后重开、桌面丢失事件时，旧游标查询返回 `gap: true` 和空游标。此轮结果待核实，下一笔发送前再标记起点。接口不返回文件名、路径、对端标识或原始错误信息。
 
 ## 网卡调优

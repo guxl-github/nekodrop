@@ -41,6 +41,7 @@ import {
   selectTheme,
   sendToDevices,
   setBuiltinModules,
+  setCardBlocked,
   setDefaultTargets,
   setPluginPermission,
   setRelayRules,
@@ -106,6 +107,7 @@ const LANGUAGES: readonly (readonly [string, string])[] = [
   ['uk', 'Українська'],
   ['th', 'ไทย'],
   ['ar', 'العربية'],
+  ['tr', 'Türkçe'],
 ];
 
 const STORE_CATEGORIES = ['all', 'ui', 'protocol', 'account', 'integration', 'tool'] as const;
@@ -161,8 +163,10 @@ interface ServiceFlags {
   pinChannel: number;
   supportedOptions: string[] | null;
   card: string;
+  hardwareId: string;
   manualCard: string;
   manualModel: string;
+  blockedCards: string[];
 }
 
 /** Fields newer backends add to the bundle; all optional. */
@@ -386,8 +390,12 @@ function serviceFrom(bundle: SettingsBundleDto, state: AppStateDto): ServiceFlag
     pinChannel: s.pinChannel ?? 0,
     supportedOptions: s.supportedOptions ?? null,
     card: s.card ?? '',
+    hardwareId: (s as Partial<ServiceFlags>).hardwareId ?? '',
     manualCard: s.manualCard ?? '',
     manualModel: s.manualModel ?? '',
+    blockedCards: Array.isArray((s as Partial<ServiceFlags>).blockedCards)
+      ? ((s as Partial<ServiceFlags>).blockedCards as string[])
+      : [],
   };
 }
 
@@ -2368,17 +2376,136 @@ export class SettingsView {
     const svc = this.svc;
     const cards = this.bundle.hardwareCards ?? [];
     const models = this.bundle.hardwareModels ?? [];
-    const current = cards.find((c) => c.selected) ?? cards.find((c) => c.supported) ?? null;
+    const blockedSet = new Set(svc.blockedCards.map((id) => id.trim().toUpperCase()).filter(Boolean));
+    for (const c of cards) {
+      if (c.blocked) blockedSet.add(c.id.trim().toUpperCase());
+    }
+    const isBlocked = (id: string) => blockedSet.has(id.trim().toUpperCase());
+
+    const managed: { id: string; name: string; blocked: boolean; active: boolean; present: boolean }[] = [];
+    const seen = new Set<string>();
+    for (const c of cards) {
+      const key = c.id.trim().toUpperCase();
+      const blk = !!c.blocked || blockedSet.has(key);
+      if (!c.supported && !blk) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const act = !blk && (!!c.active || (svc.hardwareId !== '' && svc.hardwareId.toUpperCase() === key));
+      managed.push({
+        id: c.id,
+        name: c.name || c.id.replace(/^PCI\\/i, ''),
+        blocked: blk,
+        active: act,
+        present: c.present !== false,
+      });
+    }
+    for (const hw of blockedSet) {
+      if (!seen.has(hw)) {
+        seen.add(hw);
+        managed.push({
+          id: hw,
+          name: hw.replace(/^PCI\\/i, ''),
+          blocked: true,
+          active: false,
+          present: false,
+        });
+      }
+    }
+
+    const current = cards.find((c) => c.selected && !isBlocked(c.id))
+      ?? cards.find((c) => c.active && !isBlocked(c.id))
+      ?? cards.find((c) => c.supported && !isBlocked(c.id))
+      ?? null;
     const cardName = svc.card || (current?.supported ? current.name : '');
     const found = cardName !== '';
     const manual = svc.manualCard !== '';
+    const showAllow = managed.length >= 2 || managed.some((c) => c.blocked);
+    const allBlocked = !found
+      && managed.some((c) => c.blocked && c.present)
+      && managed.every((c) => c.blocked);
 
-    const badge = h('span.nd-set-badge.is-round', null, found ? t('set.card.detectedBadge') : t('set.card.unrecognized'));
+    const badge = h(
+      'span.nd-set-badge.is-round',
+      null,
+      found ? t('set.card.detectedBadge') : allBlocked ? t('set.card.blockedBadge') : t('set.card.unrecognized'),
+    );
     if (found) badge.classList.add('is-success');
+    else if (allBlocked) badge.classList.add('is-danger');
+
+    const allowBox = h('div', { style: 'margin-top:12px' });
+    if (showAllow) {
+      allowBox.append(
+        rule(),
+        h('div.nd-t13s', { style: 'margin-top:10px' }, t('set.card.allowList')),
+        h('div.nd-sub12.nd-wrap', { style: 'margin-top:4px' }, t('set.card.allowList.hint')),
+      );
+      const list = h('div.nd-card-allow-list');
+      for (const item of managed) {
+        const head = h('div.nd-card-nic-head', null, h('span.nd-card-nic-name', null, item.name));
+        if (item.active) {
+          const activeBadge = h('span.nd-set-badge.is-round.is-success', null, t('set.card.activeBadge'));
+          head.append(activeBadge);
+        } else if (item.blocked) {
+          const blkBadge = h('span.nd-set-badge.is-round.is-danger', null, t('set.card.blockedBadge'));
+          head.append(blkBadge);
+          if (!item.present) {
+            head.append(h('span.nd-set-badge.is-round', null, t('set.card.offlineBadge')));
+          }
+        }
+        const info = h(
+          'div.nd-card-nic-info',
+          null,
+          head,
+          h('div.nd-card-nic-id', null, item.id.replace(/^PCI\\/i, '')),
+        );
+        const sw = toggle(!item.blocked, (allow) => {
+          void (async () => {
+            let commandError = '';
+            try {
+              await setCardBlocked(item.id, !allow);
+            } catch (err) {
+              // A lost acknowledgement does not mean the service rejected the change.
+              commandError = errorText(err) || t('set.card.stateChanged');
+            }
+            try {
+              const bundle = await getSettingsBundle();
+              // Disconnected services have no list. Don't interpret that as "allow all".
+              if (!Array.isArray((bundle as SettingsBundleDto & BundleExtras).service?.blockedCards)) {
+                throw new Error(t('set.card.stateChanged'));
+              }
+              const fresh = serviceFrom(bundle, this.state);
+              this.bundle = bundle;
+              this.svc.card = this.svcSaved.card = fresh.card;
+              this.svc.hardwareId = this.svcSaved.hardwareId = fresh.hardwareId;
+              this.svc.manualCard = this.svcSaved.manualCard = fresh.manualCard;
+              this.svc.manualModel = this.svcSaved.manualModel = fresh.manualModel;
+              this.svc.blockedCards = this.svcSaved.blockedCards = fresh.blockedCards;
+              const blocked = fresh.blockedCards.some((id) => id.trim().toUpperCase() === item.id.trim().toUpperCase());
+              this.cardError = commandError || t(blocked === !allow ? 'set.card.applied' : 'set.card.stateChanged');
+            } catch {
+              this.cardError = commandError || t('set.card.stateChanged');
+            }
+            this.renderPage();
+          })();
+        }, item.name);
+        const nicRow = h('div.nd-card-nic-row', null, info, sw);
+        if (item.blocked) nicRow.classList.add('is-blocked');
+        list.append(nicRow);
+      }
+      allowBox.append(list);
+      if (this.cardError && !((!found && !allBlocked) || manual)) {
+        allowBox.append(h('div.nd-sub12', { style: 'margin-top:8px' }, this.cardError));
+      }
+    }
+    show(allowBox, showAllow);
 
     const cardBox = select(
       cards.map((c) => {
-        const tag = c.supported ? t('set.card.recognized') : t('set.card.unrecognized');
+        const tag = isBlocked(c.id)
+          ? t('set.card.blockedBadge')
+          : c.supported
+            ? t('set.card.recognized')
+            : t('set.card.unrecognized');
         const hw = c.id.replace(/^PCI\\/i, '');
         return [c.id, `${c.name || c.id} (${hw}) · ${tag}`] as const;
       }),
@@ -2392,6 +2519,11 @@ export class SettingsView {
     apply.addEventListener('click', async () => {
       if (!cardBox.value || !modelBox.value) {
         setText(error, t('set.card.pick'));
+        return;
+      }
+      if (isBlocked(cardBox.value)) {
+        this.cardError = t('set.card.blockedError');
+        setText(error, this.cardError);
         return;
       }
       setText(error, '');
@@ -2411,15 +2543,22 @@ export class SettingsView {
     const manualBox = h(
       'div',
       { style: 'margin-top:10px' },
-      h('div.nd-sub12', null, t('set.card.hint')),
+      ...(showAllow ? [rule()] : []),
+      h('div.nd-sub12', { style: showAllow ? 'margin-top:10px' : '' }, t('set.card.hint')),
       cardBox,
       modelBox,
       h('div.nd-row.nd-gap-8', { style: 'margin-top:10px' }, apply, auto),
       error,
     );
-    show(manualBox, !found || manual);
+    show(manualBox, (!found && !allBlocked) || manual);
 
-    const statusText = found ? (manual ? f('set.card.manual', cardName) : cardName) : t('set.card.none');
+    const statusText = found
+      ? manual
+        ? f('set.card.manual', cardName)
+        : cardName
+      : allBlocked
+        ? t('set.card.allBlocked')
+        : t('set.card.none');
 
     // Experimental options; ones this service does not support are dimmed.
     const supported = svc.supportedOptions;
@@ -2468,6 +2607,7 @@ export class SettingsView {
       card(
         h('div.nd-set-row', null, h('div.nd-set-text', null, h('div.nd-t13s', null, t('set.card'))), badge),
         h('div.nd-wrap.nd-text-2', { style: 'font-size:13px;margin-top:8px' }, statusText),
+        allowBox,
         manualBox,
       ),
       card(h('div.nd-t13s', { style: 'margin-bottom:10px' }, t('set.experimental')), note, ...options),

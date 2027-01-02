@@ -925,6 +925,8 @@ impl Ui {
                     "低位址記憶體碎片過多，無法分配 DMA 緩衝區。請重新啟動 Windows 後再試。".to_owned(),
                 ("DMA memory is fragmented. Restart Windows and try again.", "ar") =>
                     "ذاكرة DMA مجزأة. أعد تشغيل Windows وحاول مرة أخرى.".to_owned(),
+                ("DMA memory is fragmented. Restart Windows and try again.", "tr") =>
+                    "DMA belleği parçalanmış. Windows'u yeniden başlatıp tekrar deneyin.".to_owned(),
                 ("DMA memory is fragmented. Restart Windows and try again.", "th") =>
                     "หน่วยความจำ DMA กระจัดกระจาย ให้รีสตาร์ต Windows แล้วลองอีกครั้ง".to_owned(),
                 _ => detail,

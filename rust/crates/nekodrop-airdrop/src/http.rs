@@ -243,14 +243,18 @@ impl<S: AsyncRead + Unpin> Conn<S> {
 
     /// The CRLF (or lone LF) after a chunk's data.
     pub async fn chunk_end(&mut self, idle: Duration) -> Result<(), BodyError> {
+        self.read_chunk_end(idle).await.map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => BodyError::new(408, "request body read timed out"),
+            _ => BodyError::new(400, e.to_string()),
+        })
+    }
+
+    pub(crate) async fn read_chunk_end(&mut self, idle: Duration) -> io::Result<()> {
         let mut got = Vec::with_capacity(2);
         while got.len() < 2 {
             if self.buffered().is_empty() {
-                match self.fill_timeout(idle).await {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(BodyError::new(408, "request body read timed out")),
-                    Err(e) => return Err(BodyError::new(400, e.to_string())),
+                if self.fill_timeout(idle).await? == 0 {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk data missing CRLF"));
                 }
                 continue;
             }
@@ -268,7 +272,7 @@ impl<S: AsyncRead + Unpin> Conn<S> {
         if got == b"\r\n" {
             Ok(())
         } else {
-            Err(BodyError::new(400, "chunk data missing CRLF"))
+            Err(io::Error::new(io::ErrorKind::InvalidData, "chunk data missing CRLF"))
         }
     }
 
@@ -374,6 +378,17 @@ pub fn reason(status: u16) -> &'static str {
         503 => "Service Unavailable",
         507 => "Insufficient Storage",
         _ => "Status",
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn chunk_delimiter_distinguishes_truncation_from_invalid_bytes() {
+    use io::ErrorKind::{InvalidData, UnexpectedEof};
+    for (bytes, kind) in [(&b""[..], UnexpectedEof), (b"\r", UnexpectedEof),
+                          (b"x", InvalidData), (b"\rx", InvalidData)] {
+        let mut conn = Conn::new(bytes);
+        assert_eq!(conn.read_chunk_end(Duration::from_secs(1)).await.unwrap_err().kind(), kind);
     }
 }
 

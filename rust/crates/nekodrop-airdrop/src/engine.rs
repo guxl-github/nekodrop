@@ -279,7 +279,7 @@ impl Incoming {
                 _ = tokio::time::sleep(UPLOAD_DUE) => {}
             }
             if !acc.uploading.swap(true, Ordering::AcqRel) {
-                me.failed(&acc, "nothing arrived");
+                me.failed_as(&acc, "timeout", "nothing arrived");
             }
         });
     }
@@ -290,7 +290,7 @@ impl Incoming {
         if acc.cancelled.load(Ordering::Acquire) || acc.uploading.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.failed(acc, "connection lost before upload");
+        self.failed_as(acc, "connection", "connection lost before upload");
     }
 
     pub fn upload_started(&self, accepted: Option<Arc<Accepted>>, total: Option<u64>, address: Option<String>) -> Option<Arc<Accepted>> {
@@ -376,7 +376,7 @@ impl Incoming {
                 a.cancelled.store(true, Ordering::Release);
                 a.abort.notify_one();
                 if !a.uploading.swap(true, Ordering::AcqRel) {
-                    self.failed(&a, "cancelled");
+                    self.failed_as(&a, "cancelled", "cancelled");
                 }
                 true
             }
@@ -427,16 +427,36 @@ impl Incoming {
         // Keep timing tied to this request, even when another upload finishes
         // concurrently or the response could not be written after committing.
         if let Some((bytes, received, ack_sent)) = upload {
+            fields["payload_kind"] = json!("upload");
             fields["bytes"] = json!(bytes);
             fields["receive_ms"] = json!(received.as_millis());
             fields["ack_sent"] = json!(ack_sent);
+        } else {
+            fields["payload_kind"] = json!("inline");
         }
         self.events.say("stored", fields);
     }
 
     pub fn failed(&self, acc: &Accepted, reason: &str) {
+        self.failed_as(acc, "unknown", reason);
+    }
+
+    pub(crate) fn failed_http(&self, acc: &Accepted, status: u16, reason: &str) {
+        let kind = match status {
+            408 => "timeout",
+            413 => "limit",
+            400 | 415 | 422 => "invalid",
+            503 => "busy",
+            507 => "storage",
+            _ => "unknown",
+        };
+        self.failed_as(acc, kind, reason);
+    }
+
+    pub(crate) fn failed_as(&self, acc: &Accepted, kind: &'static str, reason: &str) {
         if !self.finish_upload(acc) { return; }
-        self.events.say("lost", json!({"id": acc.key, "reason": reason, "peer": acc.addr(), "address": acc.addr()}));
+        self.events.say("lost", json!({"id": acc.key, "reason": reason, "failure_kind": kind,
+                                      "peer": acc.addr(), "address": acc.addr()}));
     }
 }
 
@@ -497,6 +517,7 @@ pub(crate) mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0]["id"], a.key.as_str());
         assert_eq!(stored[0]["bytes"], 42);
+        assert_eq!(stored[0]["payload_kind"], "upload");
         assert_eq!(stored[0]["receive_ms"], 17);
         assert_eq!(stored[0]["ack_sent"], false);
         assert!(lost_reasons(&buf).is_empty());
@@ -529,6 +550,10 @@ pub(crate) mod tests {
         let (acc, _) = inc.open(Value::Null, Value::Null, &[], &[], false, false, None, String::new(), None);
         inc.stored(&acc, &[]);
         acc.links_stored.store(true, Ordering::Release);
+        let log = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let stored: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(stored["payload_kind"], "inline");
+        assert!(stored["receive_ms"].is_null());
         let len = buf.lock().unwrap().len();
         inc.upload_started(Some(acc.clone()), None, None).unwrap();
         inc.progress(&acc, 12);
